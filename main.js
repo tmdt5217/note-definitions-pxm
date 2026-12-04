@@ -16945,29 +16945,46 @@ async function __ndw_loadProgress(app) {
   }
 }
 
-async function __ndw_saveProgress(app, patch) {
-  try {
-    const adapter = app.vault.adapter;
-    const current = (await __ndw_loadProgress(app)) || {};
-    const next = {
-      ...current,
-      ...patch,
-      version: 1,
-      updatedAt: Date.now(),
-      deviceId: __ndw_deviceId()
-    };
-    if (!(await adapter.exists("WeRead"))) {
-      try {
-        await adapter.mkdir("WeRead");
-      } catch {
-        // The synced notes folder may use another name; keep the write best-effort.
+let __ndwProgressWriteChain = Promise.resolve();
+
+function __ndw_saveProgress(app, patch) {
+  const run = async () => {
+    try {
+      const adapter = app.vault.adapter;
+      const current = (await __ndw_loadProgress(app)) || {};
+      const next = {
+        ...current,
+        ...patch,
+        version: 1,
+        updatedAt: Date.now(),
+        deviceId: __ndw_deviceId()
+      };
+      if (patch.bookmarks && typeof patch.bookmarks === "object") {
+        const bookmarks = { ...(current.bookmarks || {}) };
+        for (const [notePath, value] of Object.entries(patch.bookmarks)) {
+          const previous = bookmarks[notePath];
+          if (!previous || (Number(value?.updatedAt) || 0) >= (Number(previous?.updatedAt) || 0)) {
+            bookmarks[notePath] = value;
+          }
+        }
+        next.bookmarks = bookmarks;
       }
+      if (!(await adapter.exists("WeRead"))) {
+        try {
+          await adapter.mkdir("WeRead");
+        } catch {
+          // The synced notes folder may use another name; keep the write best-effort.
+        }
+      }
+      const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
+      await adapter.write(__NDW_PROGRESS_PATH, markdown);
+    } catch (error) {
+      console.error("[note-definitions] WeRead progress save failed", error);
     }
-    const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
-    await adapter.write(__NDW_PROGRESS_PATH, markdown);
-  } catch (error) {
-    console.error("[note-definitions] WeRead progress save failed", error);
-  }
+  };
+  const queued = __ndwProgressWriteChain.then(run, run);
+  __ndwProgressWriteChain = queued.catch(() => {});
+  return queued;
 }
 
 const __NDW_HL_FAVORITES_PATH = `${__NDW_STATE_ROOT}/nd-weread-highlight-favorites.md`;
@@ -17062,18 +17079,24 @@ async function __ndw_saveRandomExclusions(app, paths) {
   }
 }
 
-const __NDW_HL_BROWSER_PROGRESS_PATH = `${__NDW_STATE_ROOT}/nd-weread-card-progress.md`;
+const __NDW_HL_BROWSER_PROGRESS_PATH = "WeRead/nd-weread-card-progress.md";
+const __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH = `${__NDW_STATE_ROOT}/nd-weread-card-progress.md`;
 let __ndwHlBrowserProgressCache = null;
 
 async function __ndw_loadHighlightBrowserProgress(app, force = false) {
   if (__ndwHlBrowserProgressCache && !force) return __ndwHlBrowserProgressCache;
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists(__NDW_HL_BROWSER_PROGRESS_PATH))) {
+    let raw = null;
+    for (const path of [__NDW_HL_BROWSER_PROGRESS_PATH, __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH]) {
+      if (!(await adapter.exists(path))) continue;
+      raw = await adapter.read(path);
+      if (raw) break;
+    }
+    if (!raw) {
       __ndwHlBrowserProgressCache = { books: {} };
       return __ndwHlBrowserProgressCache;
     }
-    const raw = await adapter.read(__NDW_HL_BROWSER_PROGRESS_PATH);
     const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
     const parsed = JSON.parse(fenced ? fenced[1] : raw);
     __ndwHlBrowserProgressCache = {
@@ -20115,7 +20138,7 @@ async function __ndw_migrateLegacyStateFiles(app) {
     [__NDW_PROGRESS_JSON_PATH, __NDW_PROGRESS_PATH],
     ["WeRead/nd-weread-progress.json", __NDW_PROGRESS_PATH],
     ["WeRead/nd-weread-highlight-favorites.md", __NDW_HL_FAVORITES_PATH],
-    ["WeRead/nd-weread-card-progress.md", __NDW_HL_BROWSER_PROGRESS_PATH],
+    [__NDW_HL_BROWSER_PROGRESS_LEGACY_PATH, __NDW_HL_BROWSER_PROGRESS_PATH],
     [".obsidian/plugins/note-definitions-pxm/nd-card-state.md", __NDW_CARD_STATE_PATH],
     [".obsidian/plugins/note-definitions-pxm/nd-card-state.json", __NDW_CARD_STATE_JSON_PATH],
     ["WeRead/nd-card-state.md", __NDW_CARD_STATE_PATH],
