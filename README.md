@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.57
+# Note-Definitions_PXM 0.43.58
 
-- 从词条返回百科搜索时，若搜索框仍有内容，右侧显示可清空输入框的叉号。
+- 微信读书阅读进度从 .obsidian 的 JSON 迁移到 WeRead/nd-weread-progress.md，作为普通库文件参与设备同步。

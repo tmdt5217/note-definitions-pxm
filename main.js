@@ -16771,7 +16771,8 @@ function __ndw_scanNotes(app) {
 }
 
 const __NDW_STATE_ROOT = ".obsidian/plugins/note-definitions-pxm";
-const __NDW_PROGRESS_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.json`;
+const __NDW_PROGRESS_PATH = "WeRead/nd-weread-progress.md";
+const __NDW_PROGRESS_JSON_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.json`;
 
 function __ndw_highlightKey(highlight) {
   return [
@@ -16928,8 +16929,15 @@ function __ndw_getWeReadScreen() {
 async function __ndw_loadProgress(app) {
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists(__NDW_PROGRESS_PATH))) return null;
-    const parsed = JSON.parse(await adapter.read(__NDW_PROGRESS_PATH));
+    let raw = null;
+    for (const path of [__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH]) {
+      if (!(await adapter.exists(path))) continue;
+      raw = await adapter.read(path);
+      if (raw) break;
+    }
+    if (!raw) return null;
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
+    const parsed = JSON.parse(fenced ? fenced[1] : raw);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch (error) {
     console.error("[note-definitions] WeRead progress load failed", error);
@@ -16955,7 +16963,8 @@ async function __ndw_saveProgress(app, patch) {
         // The synced notes folder may use another name; keep the write best-effort.
       }
     }
-    await adapter.write(__NDW_PROGRESS_PATH, JSON.stringify(next, null, 2));
+    const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
+    await adapter.write(__NDW_PROGRESS_PATH, markdown);
   } catch (error) {
     console.error("[note-definitions] WeRead progress save failed", error);
   }
@@ -20103,6 +20112,7 @@ const __NDW_LEGACY_CARD_STATE_PATHS = [
 async function __ndw_migrateLegacyStateFiles(app) {
   const adapter = app.vault.adapter;
   const pairs = [
+    [__NDW_PROGRESS_JSON_PATH, __NDW_PROGRESS_PATH],
     ["WeRead/nd-weread-progress.json", __NDW_PROGRESS_PATH],
     ["WeRead/nd-weread-highlight-favorites.md", __NDW_HL_FAVORITES_PATH],
     ["WeRead/nd-weread-card-progress.md", __NDW_HL_BROWSER_PROGRESS_PATH],
