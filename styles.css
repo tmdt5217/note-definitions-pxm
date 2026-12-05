@@ -4293,3 +4293,12 @@ body.is-mobile .ndw-all-terms-list {
 .modal:has(.def-modal-content) .def-modal-content li > p {
   margin: 0.1em 0;
 }
+
+/* 标题右侧按钮：加大预留宽度并允许长标题换行，避免按钮压住文字 */
+.definition-popover > h2 {
+  padding-right: 64px;
+  overflow-wrap: anywhere;
+}
+.modal .mobile-def-header {
+  padding-right: 48px !important;
+}
