@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.81
+# Note-Definitions_PXM 0.43.82
 
-- 编辑词条弹窗保持原有外框尺寸，内部改为纵向 flex：压缩标题/间距，定义编辑区自动吸收剩余高度。
+- 桌面端 Edit Definition 弹窗左右内边距从 16px 缩到 4px，输入框横向填满弹窗；手机端保持 10px。

@@ -22594,9 +22594,10 @@ function __ndw_installEncyclopediaButton(app) {
       });
     }
     const modalOpen = Boolean(document.querySelector(".modal-container, .modal"));
+    const formSidePadding = __ndw_obsidian.Platform?.isMobile ? "10px" : "4px";
     document.querySelectorAll(".nd-definition-form").forEach((form) => {
-      form.style.setProperty("padding-left", "16px", "important");
-      form.style.setProperty("padding-right", "16px", "important");
+      form.style.setProperty("padding-left", formSidePadding, "important");
+      form.style.setProperty("padding-right", formSidePadding, "important");
       form.style.setProperty("box-sizing", "border-box", "important");
     });
     for (const host of document.querySelectorAll(".nd-ency-container")) {

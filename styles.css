@@ -4171,6 +4171,10 @@ body.is-mobile .ndw-all-terms-list {
 
 /* Desktop Edit Definition: keep the outer modal size, remove inner dead space, let inputs use it. */
 @media (min-width: 769px) and (pointer: fine) {
+  .modal:has(.nd-definition-form) {
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+  }
   .modal:has(.nd-definition-form) .modal-content.nd-definition-form {
     display: flex !important;
     flex-direction: column !important;
