@@ -18585,6 +18585,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.scrollTimer = null;
     this.restoreTimer = null;
     this.restoringScroll = false;
+    this.suppressProgressUntil = 0;
     this.scrollAttached = false;
     this.lastHighlightKey = "";
     this.renderToken = 0;
@@ -18663,11 +18664,11 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   handleScroll() {
-    if (this.restoringScroll || !this.inHighlights || !this.currentNote) return;
+    if (this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
     if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
     this.scrollTimer = window.setTimeout(() => {
       this.scrollTimer = null;
-      if (!this.inHighlights || !this.currentNote) return;
+      if (this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
       this.updateVisibleAnchor();
       void __ndw_saveBookmark(
         this.app,
@@ -18738,12 +18739,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     if (row) {
       const actions = this.contentEl.querySelector(".ndw-weread-top-actions");
       const barBottom = actions?.getBoundingClientRect().bottom || this.contentEl.getBoundingClientRect().top;
-      const delta = row.row.getBoundingClientRect().top - barBottom - 24;
+      const delta = row.row.getBoundingClientRect().top - barBottom;
       this.contentEl.scrollTop += delta;
     } else {
       const top = Number(bookmark.lastScrollTop) || 0;
       if (top > 0) this.contentEl.scrollTop = top;
     }
+    this.suppressProgressUntil = Date.now() + 1500;
     window.setTimeout(() => {
       this.restoringScroll = false;
     }, 450);
@@ -19184,7 +19186,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       } else if (last) {
         const actions = this.contentEl.querySelector(".ndw-weread-top-actions");
         const barBottom = actions?.getBoundingClientRect().bottom || this.contentEl.getBoundingClientRect().top;
-        const delta = last.row.getBoundingClientRect().top - barBottom - 24;
+        const delta = last.row.getBoundingClientRect().top - barBottom;
         this.contentEl.scrollTop += delta;
         if (Math.abs(delta) > 2 && attempt < 12) {
           this.restoreTimer = window.setTimeout(() => applyScroll(attempt + 1), 100);
