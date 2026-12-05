@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.66
+# Note-Definitions_PXM 0.43.67
 
-- 只有真实 wheel/触摸滑动/按键才恢复进度写回；单纯点击或程序化滚动不会触发保存。
+- ChatGPT 修订版：微信读书进度 v2，每设备独立文件，revision/writer 合并，真实滚动手势才写入；高亮按按钮栏下边界精确对齐。

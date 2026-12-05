@@ -16790,7 +16790,8 @@ function __ndw_bookmarkFor(progress, notePath) {
   if (progress.lastNotePath === notePath) {
     return {
       lastHighlightKey: progress.lastHighlightKey || "",
-      lastScrollTop: Number(progress.lastScrollTop) || 0
+      lastScrollTop: Number(progress.lastScrollTop) || 0,
+      updatedAt: Number(progress.updatedAt) || 0
     };
   }
   return null;
@@ -16881,38 +16882,30 @@ async function __ndw_pruneRecentWords(app) {
   }
 }
 
-async function __ndw_saveBookmark(app, notePath, key, scrollTop) {
-  const current = (await __ndw_loadProgress(app)) || {};
-  const bookmarks = { ...(current.bookmarks || {}) };
-  const lastScrollTop = Math.max(0, Math.round(Number(scrollTop) || 0));
-  bookmarks[notePath] = { lastHighlightKey: key || "", lastScrollTop, updatedAt: Date.now() };
-  await __ndw_saveProgress(app, {
-    lastNotePath: notePath,
-    lastHighlightKey: key || "",
-    lastScrollTop,
-    bookmarks
-  });
-}
+let __ndwDeviceId;
 
 function __ndw_deviceId() {
+  if (__ndwDeviceId) return __ndwDeviceId;
+  const key = "ndw-weread-device";
   try {
-    const key = "ndw-weread-device";
-    let value = window.localStorage.getItem(key);
-    if (!value) {
-      value = (crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`).slice(0, 24);
-      window.localStorage.setItem(key, value);
-    }
-    return value;
-  } catch {
-    return "unknown";
+    __ndwDeviceId = window.localStorage.getItem(key);
+  } catch {}
+  if (!__ndwDeviceId) {
+    __ndwDeviceId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    try {
+      window.localStorage.setItem(key, __ndwDeviceId);
+    } catch {}
   }
+  return __ndwDeviceId;
 }
 
 const __NDW_WEREAD_SCREEN_KEY = "ndw-weread-last-screen";
+const __NDW_WEREAD_BOOK_KEY = "ndw-weread-last-open-book";
 
-function __ndw_setWeReadScreen(screen) {
+function __ndw_setWeReadScreen(screen, notePath) {
   try {
     window.localStorage.setItem(__NDW_WEREAD_SCREEN_KEY, screen === "highlights" ? "highlights" : "notes");
+    if (notePath) window.localStorage.setItem(__NDW_WEREAD_BOOK_KEY, notePath);
   } catch {
     // Best effort only.
   }
@@ -16927,104 +16920,133 @@ function __ndw_getWeReadScreen() {
 }
 
 function __ndw_progressDevicePath() {
-  const id = String(__ndw_deviceId() || "device").replace(/[^\w.-]+/gu, "-");
-  return `WeRead/nd-weread-progress-${id}.md`;
+  const id = __ndw_deviceId().replace(/[^\w.-]+/gu, "-");
+  return `WeRead/nd-weread-progress-v2-${id}.md`;
+}
+
+function __ndw_isDeviceProgressPath(path) {
+  return /^WeRead\/nd-weread-progress-[\w.-]+\.md$/u.test(path);
+}
+
+function __ndw_compareBookmarks(a, b) {
+  const revisionA = Number(a?.revision) || 0;
+  const revisionB = Number(b?.revision) || 0;
+  if (revisionA !== revisionB) return revisionA - revisionB;
+  if (!revisionA) return (Number(a?.updatedAt) || 0) - (Number(b?.updatedAt) || 0);
+  const writerA = String(a?.writerId || "");
+  const writerB = String(b?.writerId || "");
+  return writerA < writerB ? -1 : Number(writerA > writerB);
 }
 
 function __ndw_mergeProgressStates(states) {
-  let merged = null;
+  let latest = null;
+  const bookmarks = Object.create(null);
   for (const state of states) {
-    if (!state || typeof state !== "object") continue;
-    if (!merged) {
-      merged = { ...state, bookmarks: { ...(state.bookmarks || {}) } };
-      continue;
+    const version = Number(state.version) || 0;
+    const latestVersion = Number(latest?.version) || 0;
+    if (!latest || version > latestVersion ||
+        (version === latestVersion && (Number(state.updatedAt) || 0) > (Number(latest.updatedAt) || 0))) {
+      latest = state;
     }
-    const stateAt = Number(state.updatedAt) || 0;
-    const mergedAt = Number(merged.updatedAt) || 0;
-    if (stateAt > mergedAt) {
-      merged.lastNotePath = state.lastNotePath || merged.lastNotePath;
-      merged.lastHighlightKey = state.lastHighlightKey || merged.lastHighlightKey;
-      merged.lastScrollTop = Number(state.lastScrollTop) || merged.lastScrollTop;
-      merged.updatedAt = stateAt;
-      merged.deviceId = state.deviceId || merged.deviceId;
+    const entries = { ...(state.bookmarks || {}) };
+    if (state.lastNotePath && !entries[state.lastNotePath]) {
+      entries[state.lastNotePath] = __ndw_bookmarkFor(state, state.lastNotePath);
     }
-    for (const [notePath, bookmark] of Object.entries(state.bookmarks || {})) {
-      const previous = merged.bookmarks[notePath];
-      if (!previous || (Number(bookmark?.updatedAt) || 0) > (Number(previous?.updatedAt) || 0)) {
-        merged.bookmarks[notePath] = bookmark;
+    for (const [notePath, bookmark] of Object.entries(entries)) {
+      if (!bookmark || typeof bookmark !== "object") continue;
+      // Old clients can copy newer fields while rewriting their legacy snapshot.
+      const candidate = version >= 2 ? bookmark : {
+        lastHighlightKey: bookmark.lastHighlightKey,
+        lastScrollTop: bookmark.lastScrollTop,
+        updatedAt: bookmark.updatedAt
+      };
+      if (!bookmarks[notePath] || __ndw_compareBookmarks(candidate, bookmarks[notePath]) > 0) {
+        bookmarks[notePath] = candidate;
       }
     }
   }
-  return merged;
+  if (!latest) return null;
+  const bookmark = bookmarks[latest.lastNotePath];
+  return {
+    ...latest,
+    lastHighlightKey: bookmark?.lastHighlightKey ?? "",
+    lastScrollTop: bookmark?.lastScrollTop ?? 0,
+    bookmarks
+  };
+}
+
+async function __ndw_readProgressState(adapter, path) {
+  if (!(await adapter.exists(path))) return null;
+  const raw = await adapter.read(path);
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
+  const state = JSON.parse(fenced ? fenced[1] : raw);
+  return state && typeof state === "object" && !Array.isArray(state) ? state : null;
 }
 
 async function __ndw_loadProgress(app) {
+  const adapter = app.vault.adapter;
+  const paths = new Set([__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH, __ndw_progressDevicePath()]);
   try {
-    const adapter = app.vault.adapter;
-    const paths = new Set([__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH]);
-    try {
-      const listing = await adapter.list("WeRead");
-      for (const file of listing?.files || []) {
-        if (/(?:^|\/)nd-weread-progress(?:-[^/]+)?\.md$/u.test(file)) paths.add(file);
-      }
-    } catch {}
-    const states = [];
-    for (const path of paths) {
-      if (!(await adapter.exists(path))) continue;
-      try {
-        const raw = await adapter.read(path);
-        if (!raw) continue;
-        const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
-        const parsed = JSON.parse(fenced ? fenced[1] : raw);
-        if (parsed && typeof parsed === "object") states.push(parsed);
-      } catch {}
+    const listing = await adapter.list("WeRead");
+    for (const path of listing?.files || []) {
+      if (__ndw_isDeviceProgressPath(path)) paths.add(path);
     }
-    return __ndw_mergeProgressStates(states);
-  } catch (error) {
-    console.error("[note-definitions] WeRead progress load failed", error);
-    return null;
+  } catch {}
+  const states = [];
+  for (const path of paths) {
+    try {
+      const state = await __ndw_readProgressState(adapter, path);
+      if (state) states.push(state);
+    } catch {
+      // Another client may still be applying a synced file. The next read can retry.
+    }
   }
+  return __ndw_mergeProgressStates(states);
 }
 
 let __ndwProgressWriteChain = Promise.resolve();
 
-function __ndw_saveProgress(app, patch) {
-  const run = async () => {
-    try {
-      const adapter = app.vault.adapter;
-      const current = (await __ndw_loadProgress(app)) || {};
-      const next = {
-        ...current,
-        ...patch,
-        version: 1,
-        updatedAt: Date.now(),
-        deviceId: __ndw_deviceId()
-      };
-      if (patch.bookmarks && typeof patch.bookmarks === "object") {
-        const bookmarks = { ...(current.bookmarks || {}) };
-        for (const [notePath, value] of Object.entries(patch.bookmarks)) {
-          const previous = bookmarks[notePath];
-          if (!previous || (Number(value?.updatedAt) || 0) >= (Number(previous?.updatedAt) || 0)) {
-            bookmarks[notePath] = value;
-          }
-        }
-        next.bookmarks = bookmarks;
+function __ndw_saveBookmark(app, notePath, key, scrollTop) {
+  const queued = __ndwProgressWriteChain.then(async () => {
+    const adapter = app.vault.adapter;
+    const path = __ndw_progressDevicePath();
+    const own = await __ndw_readProgressState(adapter, path);
+    const current = await __ndw_loadProgress(app);
+    const previous = __ndw_bookmarkFor(current, notePath);
+    if (previous?.revision && previous.lastHighlightKey === key) return previous;
+    const writerId = __ndw_deviceId();
+    const updatedAt = Date.now();
+    const bookmark = {
+      lastHighlightKey: key,
+      lastScrollTop: Math.max(0, Math.round(scrollTop)),
+      updatedAt,
+      writerId,
+      revision: (Number(previous?.revision) || 0) + 1
+    };
+    const next = {
+      version: 2,
+      deviceId: writerId,
+      updatedAt,
+      lastNotePath: notePath,
+      lastHighlightKey: key,
+      lastScrollTop: bookmark.lastScrollTop,
+      bookmarks: { ...own?.bookmarks, [notePath]: bookmark }
+    };
+    if (!(await adapter.exists("WeRead"))) {
+      try {
+        await adapter.mkdir("WeRead");
+      } catch (error) {
+        if (!(await adapter.exists("WeRead"))) throw error;
       }
-      if (!(await adapter.exists("WeRead"))) {
-        try {
-          await adapter.mkdir("WeRead");
-        } catch {
-          // The synced notes folder may use another name; keep the write best-effort.
-        }
-      }
-      const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
-      await adapter.write(__ndw_progressDevicePath(), markdown);
-    } catch (error) {
-      console.error("[note-definitions] WeRead progress save failed", error);
     }
-  };
-  const queued = __ndwProgressWriteChain.then(run, run);
-  __ndwProgressWriteChain = queued.catch(() => {});
+    const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
+    await adapter.write(path, markdown);
+    return bookmark;
+  }).catch((error) => {
+    console.error("[note-definitions] WeRead progress save failed", error);
+    return null;
+  });
+  __ndwProgressWriteChain = queued;
   return queued;
 }
 
@@ -18370,7 +18392,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     this.lastProgressAt = updatedAt;
     if (target >= 0 && target < this.highlights.length && target !== this.index) {
       this.index = target;
-      this.render(false);
+      this.render();
     }
   }
 
@@ -18386,7 +18408,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     );
   }
 
-  render(persist = true) {
+  render() {
     const highlight = this.highlights[this.index];
     if (!highlight) return;
     this.counterEl.setText(this.randomMode ? "随机卡片" : `${this.index + 1} / ${this.highlights.length}`);
@@ -18419,7 +18441,6 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     }
     this.cardEl.createDiv({ cls: "ndw-wr-card-meta", text: highlight.chapter || "未分章" });
     if (highlight.source) this.cardEl.createDiv({ cls: "ndw-wr-card-source", text: highlight.source });
-    if (persist) this.saveProgress();
   }
 
   move(direction) {
@@ -18427,6 +18448,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     if (next < 0 || next >= this.highlights.length) return;
     this.index = next;
     this.render();
+    this.saveProgress();
   }
 
   async toggleStar() {
@@ -18449,7 +18471,6 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
   }
 
   onClose() {
-    this.saveProgress();
     if (this.progressTimer) window.clearInterval(this.progressTimer);
     this.progressTimer = null;
     if (this.progressModifyRef) {
@@ -18601,7 +18622,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     super(leaf);
     this.plugin = plugin;
     this.notes = [];
-    this.progress = null;
     this.query = "";
     this.sortMode = (() => {
       try {
@@ -18623,20 +18643,24 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.renderedCount = 0;
     this.inHighlights = false;
     this.headerBackButton = null;
+    this.closed = true;
+    this.highlightRows = [];
     this.scrollTimer = null;
-    this.restoreTimer = null;
-    this.restoringScroll = false;
-    this.suppressProgressUntil = 0;
-    this.suppressRemoteScrollSave = false;
-    this.suppressGestureBound = false;
-    this.scrollAttached = false;
-    this.lastHighlightKey = "";
+    this.scrollGesture = null;
+    this.touchScrolling = false;
+    this.scrollListeners = null;
+    this.scrollSpacer = null;
+    this.alignmentTarget = null;
+    this.alignmentFrame = null;
+    this.layoutObserver = null;
     this.renderToken = 0;
-    this.progressModifyRef = null;
+    this.progressRefs = [];
     this.progressPollTimer = null;
-    this.lastProgressAt = 0;
-    this.lastRemoteBookmarkAt = 0;
+    this.progressRead = null;
+    this.pendingBookmarkWrite = null;
+    this.appliedBookmark = null;
     this.handleScroll = this.handleScroll.bind(this);
+    this.beginScrollGesture = this.beginScrollGesture.bind(this);
   }
 
   getViewType() {
@@ -18652,38 +18676,19 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   async onOpen() {
+    this.closed = false;
     this.contentEl.addClass("ndw-weread-view");
     await this.load();
-    this.startProgressWatcher();
-    if (!this.suppressGestureBound) {
-      this.suppressGestureBound = true;
-      const clearRemoteSuppression = () => { this.suppressRemoteScrollSave = false; };
-      this.contentEl.addEventListener("wheel", clearRemoteSuppression, { passive: true });
-      this.contentEl.addEventListener("touchmove", clearRemoteSuppression, { passive: true });
-      this.contentEl.addEventListener("keydown", clearRemoteSuppression);
-    }
+    if (!this.closed) this.startProgressWatcher();
   }
 
   async onClose() {
-    this.detachScroll();
-    if (this.inHighlights && this.currentNote) {
-      void __ndw_saveBookmark(
-        this.app,
-        this.currentNote.file.path,
-        this.lastHighlightKey || "",
-        Math.round(this.contentEl.scrollTop)
-      );
-    }
-    if (this.progressModifyRef) {
-      this.app.vault.offref(this.progressModifyRef);
-      this.progressModifyRef = null;
-    }
+    this.closed = true;
+    const pending = this.finishReading();
+    for (const ref of this.progressRefs) this.app.vault.offref(ref);
+    this.progressRefs = [];
     if (this.progressPollTimer) window.clearInterval(this.progressPollTimer);
     this.progressPollTimer = null;
-    if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
-    this.scrollTimer = null;
-    if (this.restoreTimer) window.clearTimeout(this.restoreTimer);
-    this.restoreTimer = null;
     this.headerBackButton?.remove();
     this.headerBackButton = null;
     this.coverObserver?.disconnect();
@@ -18692,41 +18697,138 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.sentinelObserver = null;
     if (this.searchTimer) window.clearTimeout(this.searchTimer);
     this.searchTimer = null;
+    await pending;
   }
 
   attachScroll() {
-    if (this.scrollAttached) return;
-    this.contentEl.addEventListener("scroll", this.handleScroll, { passive: true });
-    this.scrollAttached = true;
+    this.scrollListeners = new AbortController();
+    const options = { passive: true, signal: this.scrollListeners.signal };
+    this.contentEl.addEventListener("scroll", this.handleScroll, options);
+    for (const type of ["wheel", "touchmove", "keydown", "pointerdown"]) {
+      this.contentEl.addEventListener(type, this.beginScrollGesture, options);
+    }
+    const endTouch = () => {
+      this.touchScrolling = false;
+      if (this.scrollGesture) this.scheduleScrollSave();
+    };
+    this.contentEl.addEventListener("touchend", endTouch, options);
+    this.contentEl.addEventListener("touchcancel", endTouch, options);
   }
 
-  detachScroll() {
-    if (!this.scrollAttached) return;
-    this.contentEl.removeEventListener("scroll", this.handleScroll);
-    this.scrollAttached = false;
+  finishReading() {
+    this.flushScrollProgress();
+    this.scrollListeners?.abort();
+    this.scrollListeners = null;
+    this.touchScrolling = false;
+    this.layoutObserver?.disconnect();
+    this.layoutObserver = null;
+    if (this.alignmentFrame !== null) window.cancelAnimationFrame(this.alignmentFrame);
+    this.alignmentFrame = null;
+    this.alignmentTarget = null;
+    this.appliedBookmark = null;
+    this.highlightRows = [];
+    this.scrollSpacer = null;
+    this.currentNote = null;
+    this.inHighlights = false;
+    this.renderToken += 1;
+    this.contentEl.classList.remove("ndw-weread-reading");
+    return this.pendingBookmarkWrite;
   }
 
-  updateVisibleAnchor() {
-    if (!this.inHighlights || !this.highlightRows?.length) return;
-    const top = this.contentEl.getBoundingClientRect().top;
-    const first = this.highlightRows.find((item) => item.row.getBoundingClientRect().bottom > top + 1);
-    if (first) this.lastHighlightKey = first.key;
+  readingBoundary() {
+    return this.topActions.getBoundingClientRect().bottom;
+  }
+
+  visibleHighlight() {
+    const boundary = this.readingBoundary();
+    return this.highlightRows.find(({ row }) => row.getBoundingClientRect().bottom > boundary + 1) || this.highlightRows.at(-1);
+  }
+
+  beginScrollGesture(event) {
+    if (!event.isTrusted || event.defaultPrevented || !this.highlightRows.length) return;
+    if (event.type === "wheel" && (event.ctrlKey || !event.deltaY)) return;
+    if (event.type === "touchmove") {
+      if (event.touches.length !== 1) return;
+      this.touchScrolling = true;
+    }
+    if (event.type === "keydown") {
+      const scrollKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+      if (!scrollKeys.includes(event.key) || event.altKey ||
+          event.target?.closest?.("input, textarea, select, button, [contenteditable=true]")) return;
+    }
+    if (event.type === "pointerdown") {
+      // A click in the native scrollbar gutter can move the reading list.
+      const rect = this.contentEl.getBoundingClientRect();
+      const contentLeft = rect.left + this.contentEl.clientLeft;
+      const inScrollbar = event.clientX < contentLeft || event.clientX >= contentLeft + this.contentEl.clientWidth;
+      if (event.pointerType !== "mouse" || event.button !== 0 || event.target !== this.contentEl || !inScrollbar) return;
+    }
+    this.scrollGesture ||= {
+      top: this.contentEl.scrollTop,
+      key: this.visibleHighlight()?.key
+    };
+    this.alignmentTarget = null;
+    this.scheduleScrollSave();
   }
 
   handleScroll() {
-    if (this.suppressRemoteScrollSave || this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
-    if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
-    this.scrollTimer = window.setTimeout(() => {
-      this.scrollTimer = null;
-      if (this.suppressRemoteScrollSave || this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
-      this.updateVisibleAnchor();
-      void __ndw_saveBookmark(
-        this.app,
-        this.currentNote.file.path,
-        this.lastHighlightKey || "",
-        Math.round(this.contentEl.scrollTop)
-      );
-    }, 350);
+    if (this.scrollGesture) this.scheduleScrollSave();
+  }
+
+  scheduleScrollSave() {
+    if (this.scrollTimer !== null) window.clearTimeout(this.scrollTimer);
+    this.scrollTimer = this.touchScrolling ? null : window.setTimeout(() => this.flushScrollProgress(), 350);
+  }
+
+  flushScrollProgress() {
+    if (this.scrollTimer !== null) window.clearTimeout(this.scrollTimer);
+    this.scrollTimer = null;
+    const gesture = this.scrollGesture;
+    this.scrollGesture = null;
+    const note = this.currentNote;
+    if (!gesture || !note || Math.abs(this.contentEl.scrollTop - gesture.top) < 1) return;
+    const key = this.visibleHighlight()?.key;
+    if (!key || key === gesture.key) return;
+    const token = this.renderToken;
+    const write = __ndw_saveBookmark(this.app, note.file.path, key, this.contentEl.scrollTop);
+    this.pendingBookmarkWrite = write;
+    void write.then((bookmark) => {
+      if (this.pendingBookmarkWrite === write) this.pendingBookmarkWrite = null;
+      if (bookmark && token === this.renderToken) this.appliedBookmark = bookmark;
+    });
+  }
+
+  setReadingAlignment(target) {
+    this.alignmentTarget = target;
+    this.updateReadingLayout();
+    this.scheduleReadingLayout();
+  }
+
+  scheduleReadingLayout() {
+    if (this.alignmentFrame !== null || !this.scrollSpacer) return;
+    this.alignmentFrame = window.requestAnimationFrame(() => {
+      this.alignmentFrame = null;
+      this.updateReadingLayout();
+    });
+  }
+
+  updateReadingLayout() {
+    const lastRow = this.highlightRows.at(-1)?.row;
+    if (!lastRow || !this.scrollSpacer) return;
+    const viewport = this.contentEl;
+    const bar = this.topActions.getBoundingClientRect();
+    const row = lastRow.getBoundingClientRect();
+    // Give the final row enough scroll range to reach the sticky bar.
+    const height = Math.max(0, Math.ceil(viewport.clientHeight - bar.height - row.height));
+    if (this.scrollSpacer.style.height !== `${height}px`) this.scrollSpacer.style.height = `${height}px`;
+    if (!this.alignmentTarget || this.scrollGesture) return;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const delta = this.alignmentTarget.row.getBoundingClientRect().top - this.readingBoundary();
+      if (Math.abs(delta) <= 1) break;
+      const before = viewport.scrollTop;
+      viewport.scrollTop += delta;
+      if (Math.abs(viewport.scrollTop - before) < 1) break;
+    }
   }
 
   ensureHeaderBackButton() {
@@ -18748,68 +18850,64 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   async load() {
-    this.progress = await __ndw_loadProgress(this.app);
-    this.lastProgressAt = Number(this.progress?.updatedAt) || 0;
-    this.lastRemoteBookmarkAt = 0;
+    const token = this.renderToken;
+    const progress = await __ndw_loadProgress(this.app);
+    if (this.renderToken !== token) return;
     this.notes = __ndw_scanNotes(this.app);
-    const lastPath = this.progress?.lastNotePath;
-    const note = this.notes.find((item) => item.file.path === lastPath);
+    let lastOpenBook;
+    try {
+      lastOpenBook = window.localStorage.getItem(__NDW_WEREAD_BOOK_KEY);
+    } catch {}
+    const note = this.notes.find((item) => item.file.path === lastOpenBook) ||
+      this.notes.find((item) => item.file.path === progress?.lastNotePath);
     if (__ndw_getWeReadScreen() === "highlights" && note) {
-      await this.openNote(note);
+      await this.showHighlights(note, __ndw_bookmarkFor(progress, note.file.path));
     } else {
       this.showNotes();
     }
   }
 
   startProgressWatcher() {
-    if (this.progressModifyRef) return;
-    this.progressModifyRef = this.app.vault.on("modify", (file) => {
-      if (file?.path?.startsWith("WeRead/nd-weread-progress")) void this.syncProgressFromDisk();
-    });
+    if (this.progressRefs.length) return;
+    for (const type of ["create", "modify"]) {
+      this.progressRefs.push(this.app.vault.on(type, (file) => {
+        if (file?.path?.startsWith("WeRead/nd-weread-progress-v2-") && file.path !== __ndw_progressDevicePath()) {
+          void this.syncProgressFromDisk();
+        }
+      }));
+    }
     this.progressPollTimer = window.setInterval(() => void this.syncProgressFromDisk(), 2000);
     void this.syncProgressFromDisk();
   }
 
   async syncProgressFromDisk() {
-    const next = await __ndw_loadProgress(this.app);
-    const updatedAt = Number(next?.updatedAt) || 0;
-    if (!next || updatedAt <= this.lastProgressAt) return;
-    this.lastProgressAt = updatedAt;
-    if (next.deviceId === __ndw_deviceId()) return;
-    this.progress = next;
-    if (!this.inHighlights || !this.currentNote) return;
-    const bookmark = __ndw_bookmarkFor(next, this.currentNote.file.path);
-    if (!bookmark) return;
-    const bookmarkAt = Number(bookmark.updatedAt) || 0;
-    if (bookmarkAt <= this.lastRemoteBookmarkAt) return;
-    this.lastRemoteBookmarkAt = bookmarkAt;
-    this.suppressRemoteScrollSave = true;
-    if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
-    this.scrollTimer = null;
-    this.lastHighlightKey = bookmark.lastHighlightKey || this.lastHighlightKey;
-    const row = this.highlightRows?.find((item) => item.key === bookmark.lastHighlightKey);
-    this.restoringScroll = true;
-    if (row) {
-      const actions = this.contentEl.querySelector(".ndw-weread-top-actions");
-      const barBottom = actions?.getBoundingClientRect().bottom || this.contentEl.getBoundingClientRect().top;
-      const delta = row.row.getBoundingClientRect().top - barBottom;
-      this.contentEl.scrollTop += delta;
-    } else {
-      const top = Number(bookmark.lastScrollTop) || 0;
-      if (top > 0) this.contentEl.scrollTop = top;
+    const note = this.currentNote;
+    if (!note || !this.highlightRows.length || this.progressRead || this.scrollGesture ||
+        this.pendingBookmarkWrite || this.returnToRandom) return;
+    const token = this.renderToken;
+    this.progressRead = __ndw_loadProgress(this.app);
+    try {
+      const progress = await this.progressRead;
+      if (token !== this.renderToken || this.scrollGesture || this.pendingBookmarkWrite) return;
+      const bookmark = __ndw_bookmarkFor(progress, note.file.path);
+      // Legacy bookmarks remain available on open, but cannot drive a live scroll.
+      if (!bookmark?.revision || !bookmark.writerId ||
+          __ndw_compareBookmarks(bookmark, this.appliedBookmark) <= 0) return;
+      const target = this.highlightRows.find(({ key }) => key === bookmark.lastHighlightKey);
+      if (!target) return;
+      this.appliedBookmark = bookmark;
+      this.setReadingAlignment(target);
+    } finally {
+      this.progressRead = null;
     }
-    this.suppressProgressUntil = Date.now() + 1500;
-    window.setTimeout(() => {
-      this.restoringScroll = false;
-    }, 450);
   }
 
   async openNote(note) {
     this.returnToRandom = null;
+    const token = ++this.renderToken;
     const progress = await __ndw_loadProgress(this.app);
-    this.progress = progress || this.progress;
-    const bookmark = __ndw_bookmarkFor(progress, note.file.path);
-    await this.showHighlights(note, bookmark?.lastHighlightKey || "", Number(bookmark?.lastScrollTop) || 0);
+    if (token !== this.renderToken) return;
+    await this.showHighlights(note, __ndw_bookmarkFor(progress, note.file.path));
   }
 
   sortValue(note) {
@@ -18844,6 +18942,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   async locateHighlight(note, index, returnState = null) {
+    const token = ++this.renderToken;
     let content = "";
     try {
       content = await this.app.vault.read(note.file);
@@ -18852,9 +18951,9 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }
     const highlights = __ndw_parseHighlights(content);
     const highlight = highlights[index];
-    if (!highlight) return;
+    if (!highlight || token !== this.renderToken) return;
     this.returnToRandom = returnState;
-    await this.showHighlights(note, __ndw_highlightKey(highlight), 0, true);
+    await this.showHighlights(note, { lastHighlightKey: __ndw_highlightKey(highlight) });
     const row = this.highlightRows.find((item) => item.index === index);
     if (row) row.row.classList.add("ndw-hl-located");
   }
@@ -18905,20 +19004,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   showNotes() {
     __ndw_setWeReadScreen("notes");
     this.returnToRandom = null;
-    this.renderToken += 1;
-    this.detachScroll();
-    if (this.inHighlights && this.currentNote) {
-      this.updateVisibleAnchor();
-      void __ndw_saveBookmark(
-        this.app,
-        this.currentNote.file.path,
-        this.lastHighlightKey || "",
-        Math.round(this.contentEl.scrollTop)
-      );
-    }
-    this.inHighlights = false;
-    this.currentNote = null;
-    this.lastHighlightKey = "";
+    this.finishReading();
     this.contentEl.empty();
     this.contentEl.addClass("ndw-weread-view");
     this.ensureHeaderBackButton();
@@ -19102,19 +19188,17 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.appendNextPage();
   }
 
-  async showHighlights(note, restoreKey = "", restoreScrollTop = 0, focusKey = false) {
-    __ndw_setWeReadScreen("highlights");
-    const renderToken = ++this.renderToken;
+  async showHighlights(note, bookmark = null) {
+    this.finishReading();
+    __ndw_setWeReadScreen("highlights", note.file.path);
+    const renderToken = this.renderToken;
     this.inHighlights = true;
-    this.restoringScroll = true;
-    this.suppressRemoteScrollSave = true;
-    this.lastHighlightKey = restoreKey || "";
-    if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
-    this.scrollTimer = null;
     this.contentEl.empty();
     this.contentEl.addClass("ndw-weread-view");
+    this.contentEl.classList.add("ndw-weread-reading");
     this.contentEl.scrollTop = 0;
     const topActions = this.contentEl.createDiv({ cls: "ndw-weread-top-actions" });
+    this.topActions = topActions;
     const back = topActions.createEl("button", { text: this.returnToRandom ? "← 返回随机卡片" : "← 返回书单", cls: "ndw-mobile-back" });
     back.addEventListener("click", () => this.goBackFromHighlights());
     const browseCards = topActions.createEl("button", { text: "浏览卡片", cls: "ndw-hl-browse" });
@@ -19125,7 +19209,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       }
       new __NdwWeReadCardBrowserModal(this.app, this.currentNote, this.currentHighlights, this.leaf, this.plugin).open();
     });
-    this.attachScroll();
     const cover = String(note.frontmatter.cover || "");
     const header = this.contentEl.createDiv({ cls: "ndw-note-head" });
     const coverEl = header.createDiv({ cls: "ndw-note-cover" });
@@ -19156,15 +19239,16 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }
     this.currentNote = note;
     this.currentHighlights = highlights;
-    this.highlightRows = [];
     await __ndw_loadHighlightFavorites(this.app);
+    if (renderToken !== this.renderToken) return;
     const head = this.contentEl.createDiv({ cls: "ndw-highlight-head" });
     head.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条高亮` });
     head.createDiv({ cls: "ndw-hint", text: "点每条右侧“涂抹”，选词后加入 ND。" });
 
+    const list = this.contentEl.createDiv({ cls: "ndw-reading-highlights" });
     for (let index = 0; index < highlights.length; index += 1) {
       const highlight = highlights[index];
-      const row = this.contentEl.createDiv({ cls: "ndw-highlight-row" });
+      const row = list.createDiv({ cls: "ndw-highlight-row" });
       const main = row.createDiv({ cls: "ndw-hl-main ndw-hl-clickable" });
       main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
       const footer = main.createDiv({ cls: "ndw-hl-foot" });
@@ -19212,60 +19296,23 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       });
       __ndw_setNativeIcon(smear, "pointer", __NDW_ICON_POINTER);
       this.highlightRows.push({ key, row, index });
-      smear.addEventListener("click", () => {
-        this.updateVisibleAnchor();
-        void __ndw_saveBookmark(
-          this.app,
-          note.file.path,
-          this.lastHighlightKey || "",
-          Math.round(this.contentEl.scrollTop)
-        );
-        this.openSmear(note, highlight);
-      });
+      smear.addEventListener("click", () => this.openSmear(note, highlight));
     }
-    const sameNote = this.progress?.lastNotePath === note.file.path;
-    const last = this.highlightRows.find((item) => item.key === restoreKey);
-    const savedTop = focusKey || last ? 0 : (Number(restoreScrollTop) || (sameNote ? Number(this.progress?.lastScrollTop) || 0 : 0));
-    const applyScroll = (attempt = 0) => {
-      if (!this.inHighlights) {
-        this.restoringScroll = false;
-        return;
+    this.scrollSpacer = this.contentEl.createDiv({ attr: { "aria-hidden": "true" } });
+    const target = this.highlightRows.find(({ key }) => key === bookmark?.lastHighlightKey);
+    if (target) {
+      this.appliedBookmark = bookmark;
+      this.setReadingAlignment(target);
+    } else {
+      this.updateReadingLayout();
+      // Old bookmarks sometimes have only a saved pixel position.
+      if (bookmark && !bookmark.lastHighlightKey && bookmark.lastScrollTop > 0) {
+        this.contentEl.scrollTop = bookmark.lastScrollTop;
       }
-      if (savedTop > 0) {
-        this.contentEl.scrollTop = savedTop;
-        if (Math.abs(this.contentEl.scrollTop - savedTop) > 2 && attempt < 12) {
-          this.restoreTimer = window.setTimeout(() => applyScroll(attempt + 1), 100);
-          return;
-        }
-      } else if (last) {
-        const actions = this.contentEl.querySelector(".ndw-weread-top-actions");
-        const barBottom = actions?.getBoundingClientRect().bottom || this.contentEl.getBoundingClientRect().top;
-        const delta = last.row.getBoundingClientRect().top - barBottom;
-        this.contentEl.scrollTop += delta;
-        if (Math.abs(delta) > 2 && attempt < 12) {
-          this.restoreTimer = window.setTimeout(() => applyScroll(attempt + 1), 100);
-          return;
-        }
-      }
-      this.restoreTimer = window.setTimeout(() => {
-        this.restoreTimer = null;
-        this.restoringScroll = false;
-        this.updateVisibleAnchor();
-        void __ndw_saveBookmark(
-          this.app,
-          note.file.path,
-          this.lastHighlightKey || "",
-          Math.round(this.contentEl.scrollTop)
-        );
-      }, 180);
-    };
-    this.restoreTimer = window.setTimeout(() => applyScroll(0), 120);
-    void __ndw_saveBookmark(
-      this.app,
-      note.file.path,
-      restoreKey || "",
-      restoreKey && sameNote ? savedTop : 0
-    );
+    }
+    this.layoutObserver = new ResizeObserver(() => this.scheduleReadingLayout());
+    for (const element of [this.contentEl, topActions, header, list]) this.layoutObserver.observe(element);
+    this.attachScroll();
   }
 
   setAll(value) {
@@ -19292,12 +19339,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       new __ndw_obsidian.Notice("请先勾选高亮。");
       return;
     }
-    this.lastHighlightKey = __ndw_highlightKey(selected[0]);
-    void __ndw_saveProgress(this.app, {
-      lastNotePath: this.currentNote.file.path,
-      lastHighlightKey: this.lastHighlightKey,
-      lastScrollTop: Math.round(this.contentEl.scrollTop)
-    });
     this.runQueue(this.currentNote, selected, 0);
   }
 
@@ -19307,12 +19348,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       return;
     }
     const highlight = highlights[index];
-    this.lastHighlightKey = __ndw_highlightKey(highlight);
-    void __ndw_saveProgress(this.app, {
-      lastNotePath: note.file.path,
-      lastHighlightKey: this.lastHighlightKey,
-      lastScrollTop: Math.round(this.contentEl.scrollTop)
-    });
     new __NdwSmearModal(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") this.runQueue(note, highlights, index + 1);
     }).open();
@@ -21981,10 +22016,14 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     try {
       this.progress = await __ndw_loadProgress(this.app);
       this.notes = __ndw_scanNotes(this.app);
-      const lastPath = this.progress?.lastNotePath;
+      let selection;
+      try {
+        selection = JSON.parse(window.localStorage.getItem("ndw-weread-import-selection"));
+      } catch {}
+      const lastPath = selection?.notePath || this.progress?.lastNotePath;
       const note = this.notes.find((item) => item.file.path === lastPath);
       if (note) {
-        await this.showHighlights(note, this.progress?.lastHighlightKey || "");
+        await this.showHighlights(note, selection?.key || this.progress?.lastHighlightKey || "");
       } else {
         this.showNotes("");
       }
@@ -22075,20 +22114,14 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) this.checked.add(index);
         else this.checked.delete(index);
-        void __ndw_saveProgress(this.app, {
-          lastNotePath: note.file.path,
-          lastHighlightKey: key
-        });
+        this.rememberSelection(note, key);
         this.updateStartButton();
       });
       row.addButton((button) => {
         button.setIcon("pointer");
         button.setTooltip?.("涂抹选词");
         button.onClick(() => {
-          void __ndw_saveProgress(this.app, {
-            lastNotePath: note.file.path,
-            lastHighlightKey: key
-          });
+          this.rememberSelection(note, key);
           this.close();
           window.setTimeout(() => {
             new __NdwSmearModal(this.plugin, note, highlight, (status) => {
@@ -22105,10 +22138,13 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     if (last) {
       requestAnimationFrame(() => last.row.settingEl.scrollIntoView({ block: "center" }));
     }
-    void __ndw_saveProgress(this.app, {
-      lastNotePath: note.file.path,
-      lastHighlightKey: restoreKey || ""
-    });
+    this.rememberSelection(note, restoreKey || "");
+  }
+
+  rememberSelection(note, key) {
+    try {
+      window.localStorage.setItem("ndw-weread-import-selection", JSON.stringify({ notePath: note.file.path, key }));
+    } catch {}
   }
 
   setAll(value) {
@@ -22135,10 +22171,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       return;
     }
     const note = this.currentNote;
-    void __ndw_saveProgress(this.app, {
-      lastNotePath: note.file.path,
-      lastHighlightKey: __ndw_highlightKey(selected[0])
-    });
+    this.rememberSelection(note, __ndw_highlightKey(selected[0]));
     this.close();
     window.setTimeout(() => this.runQueue(note, selected, 0), 80);
   }
@@ -22149,10 +22182,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       return;
     }
     const highlight = highlights[index];
-    void __ndw_saveProgress(this.app, {
-      lastNotePath: note.file.path,
-      lastHighlightKey: __ndw_highlightKey(highlight)
-    });
+    this.rememberSelection(note, __ndw_highlightKey(highlight));
     new __NdwSmearModal(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") {
         this.runQueue(note, highlights, index + 1);

@@ -4161,3 +4161,8 @@ body.is-mobile .ndw-all-terms-list {
 .ndw-highlight-row {
   content-visibility: visible !important;
 }
+
+.ndw-weread-view.ndw-weread-reading {
+  overflow-anchor: none;
+  scroll-behavior: auto !important;
+}
