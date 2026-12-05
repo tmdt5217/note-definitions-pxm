@@ -24460,10 +24460,12 @@ function __ndw_normNoteWord(value) {
   return String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-async function __ndw_ensureNoteSourceId(app, file, entry) {
+async function __ndw_ensureNoteSourceId(app, file, entry, view = null) {
   if (!app || !file || file.extension !== "md" || !entry) return "";
   try {
-    let text = await app.vault.read(file);
+    let text = view?.file?.path === file.path && view?.editor
+      ? view.editor.getValue()
+      : await app.vault.read(file);
     const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(text);
     if (frontmatter) {
       const match = /^nd-source-id:\s*(\S+)\s*$/mu.exec(frontmatter[1]);
@@ -24478,7 +24480,13 @@ async function __ndw_ensureNoteSourceId(app, file, entry) {
     } else {
       next = `---\nnd-source-id: ${sourceId}\n---\n\n${text}`;
     }
-    await app.vault.modify(file, next);
+    if (view?.file?.path === file.path && view?.editor) {
+      view.editor.setValue(next);
+      try { await view.save?.(); } catch {}
+      await app.vault.modify(file, next);
+    } else {
+      await app.vault.modify(file, next);
+    }
     entry.sourceId = sourceId;
     return sourceId;
   } catch (error) {
@@ -24499,6 +24507,17 @@ async function __ndw_findMirrorShard(app, word) {
       if (hit) return { path: hit.filePath, word: hit.word };
     } catch {}
   }
+  try {
+    const files = app.vault.getMarkdownFiles().filter((file) => String(file.path || "").startsWith(`${root}/shards/`));
+    for (const file of files) {
+      const text = await app.vault.cachedRead(file);
+      const re = /^#\s+(.+?)\s*$/gmu;
+      let match;
+      while ((match = re.exec(text))) {
+        if (__ndw_normNoteWord(match[1]) === target) return { path: file.path, word: match[1].trim() };
+      }
+    }
+  } catch {}
   return null;
 }
 
@@ -24616,7 +24635,7 @@ async function __ndw_registerNoteTerm(app, editor, view) {
     definition,
     display: displayWord
   });
-  void __ndw_ensureNoteSourceId(app, file, entry).then(() => __ndw_mirrorNoteTerm(app, entry));
+  void __ndw_ensureNoteSourceId(app, file, entry, view).then(() => __ndw_mirrorNoteTerm(app, entry));
   new __ndw_obsidian.Notice(`已注册笔记词条：${selected}${definition ? "" : "（未找到连续定义段落）"}`, 5000);
 }
 
@@ -25000,6 +25019,7 @@ async function __ndw_openDictionaryProtocol(app, params) {
       if (!file) return;
       const line = editor.getCursor().line;
       if (!String(editor.getLine(line) || "").includes("{{nd:")) return;
+      if (String(file.path || "").startsWith("file:")) __ndw_scheduleNoteTermSync(this.app, file);
       const previous = invalidMarkerTimers.get(editor);
       if (previous) window.clearTimeout(previous);
       const timer = window.setTimeout(() => {
