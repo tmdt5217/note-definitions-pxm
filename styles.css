@@ -4163,6 +4163,7 @@ body.is-mobile .ndw-all-terms-list {
 }
 
 .ndw-weread-view.ndw-weread-reading {
+  padding-bottom: 24px;
   overflow-anchor: none;
   scroll-behavior: auto !important;
 }

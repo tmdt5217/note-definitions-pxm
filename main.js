@@ -18649,7 +18649,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.scrollGesture = null;
     this.touchScrolling = false;
     this.scrollListeners = null;
-    this.scrollSpacer = null;
     this.alignmentTarget = null;
     this.alignmentFrame = null;
     this.layoutObserver = null;
@@ -18727,7 +18726,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.alignmentTarget = null;
     this.appliedBookmark = null;
     this.highlightRows = [];
-    this.scrollSpacer = null;
     this.currentNote = null;
     this.inHighlights = false;
     this.renderToken += 1;
@@ -18740,8 +18738,12 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   visibleHighlight() {
+    const { scrollHeight, clientHeight, scrollTop } = this.contentEl;
+    const end = scrollHeight - clientHeight;
+    const last = this.highlightRows.at(-1);
+    if (end > 1 && scrollTop >= end - 1) return last;
     const boundary = this.readingBoundary();
-    return this.highlightRows.find(({ row }) => row.getBoundingClientRect().bottom > boundary + 1) || this.highlightRows.at(-1);
+    return this.highlightRows.find(({ row }) => row.getBoundingClientRect().bottom > boundary + 1) || last;
   }
 
   beginScrollGesture(event) {
@@ -18805,7 +18807,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   scheduleReadingLayout() {
-    if (this.alignmentFrame !== null || !this.scrollSpacer) return;
+    if (this.alignmentFrame !== null || !this.alignmentTarget) return;
     this.alignmentFrame = window.requestAnimationFrame(() => {
       this.alignmentFrame = null;
       this.updateReadingLayout();
@@ -18813,24 +18815,16 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   updateReadingLayout() {
-    const lastRow = this.highlightRows.at(-1)?.row;
-    if (!lastRow || !this.scrollSpacer) return;
-    const viewport = this.contentEl;
-    const bar = this.topActions.getBoundingClientRect();
-    const row = lastRow.getBoundingClientRect();
-    const list = this.contentEl.querySelector(".ndw-reading-highlights");
-    const contentFits = Boolean(list && list.getBoundingClientRect().height <= viewport.clientHeight - bar.height);
-    // Only reserve space when the list itself is taller than the viewport; otherwise
-    // one or two highlights would leave a screenful of blank space after the list.
-    const height = contentFits ? 0 : Math.max(0, Math.ceil(viewport.clientHeight - bar.height - row.height));
-    if (this.scrollSpacer.style.height !== `${height}px`) this.scrollSpacer.style.height = `${height}px`;
     if (!this.alignmentTarget || this.scrollGesture) return;
+    const viewport = this.contentEl;
+    const end = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const delta = this.alignmentTarget.row.getBoundingClientRect().top - this.readingBoundary();
       if (Math.abs(delta) <= 1) break;
-      const before = viewport.scrollTop;
-      viewport.scrollTop += delta;
-      if (Math.abs(viewport.scrollTop - before) < 1) break;
+      const top = viewport.scrollTop;
+      const target = Math.max(0, Math.min(end, top + delta));
+      if (Math.abs(target - top) < 1) break;
+      viewport.scrollTop = target;
     }
   }
 
@@ -19301,17 +19295,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       this.highlightRows.push({ key, row, index });
       smear.addEventListener("click", () => this.openSmear(note, highlight));
     }
-    this.scrollSpacer = this.contentEl.createDiv({ attr: { "aria-hidden": "true" } });
     const target = this.highlightRows.find(({ key }) => key === bookmark?.lastHighlightKey);
     if (target) {
       this.appliedBookmark = bookmark;
       this.setReadingAlignment(target);
-    } else {
-      this.updateReadingLayout();
+    } else if (bookmark && !bookmark.lastHighlightKey && bookmark.lastScrollTop > 0) {
       // Old bookmarks sometimes have only a saved pixel position.
-      if (bookmark && !bookmark.lastHighlightKey && bookmark.lastScrollTop > 0) {
-        this.contentEl.scrollTop = bookmark.lastScrollTop;
-      }
+      this.contentEl.scrollTop = bookmark.lastScrollTop;
     }
     this.layoutObserver = new ResizeObserver(() => this.scheduleReadingLayout());
     for (const element of [this.contentEl, topActions, header, list]) this.layoutObserver.observe(element);
