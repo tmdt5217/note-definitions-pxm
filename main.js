@@ -16926,19 +16926,60 @@ function __ndw_getWeReadScreen() {
   }
 }
 
+function __ndw_progressDevicePath() {
+  const id = String(__ndw_deviceId() || "device").replace(/[^\w.-]+/gu, "-");
+  return `WeRead/nd-weread-progress-${id}.md`;
+}
+
+function __ndw_mergeProgressStates(states) {
+  let merged = null;
+  for (const state of states) {
+    if (!state || typeof state !== "object") continue;
+    if (!merged) {
+      merged = { ...state, bookmarks: { ...(state.bookmarks || {}) } };
+      continue;
+    }
+    const stateAt = Number(state.updatedAt) || 0;
+    const mergedAt = Number(merged.updatedAt) || 0;
+    if (stateAt > mergedAt) {
+      merged.lastNotePath = state.lastNotePath || merged.lastNotePath;
+      merged.lastHighlightKey = state.lastHighlightKey || merged.lastHighlightKey;
+      merged.lastScrollTop = Number(state.lastScrollTop) || merged.lastScrollTop;
+      merged.updatedAt = stateAt;
+      merged.deviceId = state.deviceId || merged.deviceId;
+    }
+    for (const [notePath, bookmark] of Object.entries(state.bookmarks || {})) {
+      const previous = merged.bookmarks[notePath];
+      if (!previous || (Number(bookmark?.updatedAt) || 0) > (Number(previous?.updatedAt) || 0)) {
+        merged.bookmarks[notePath] = bookmark;
+      }
+    }
+  }
+  return merged;
+}
+
 async function __ndw_loadProgress(app) {
   try {
     const adapter = app.vault.adapter;
-    let raw = null;
-    for (const path of [__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH]) {
+    const paths = new Set([__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH]);
+    try {
+      const listing = await adapter.list("WeRead");
+      for (const file of listing?.files || []) {
+        if (/(?:^|\/)nd-weread-progress(?:-[^/]+)?\.md$/u.test(file)) paths.add(file);
+      }
+    } catch {}
+    const states = [];
+    for (const path of paths) {
       if (!(await adapter.exists(path))) continue;
-      raw = await adapter.read(path);
-      if (raw) break;
+      try {
+        const raw = await adapter.read(path);
+        if (!raw) continue;
+        const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
+        const parsed = JSON.parse(fenced ? fenced[1] : raw);
+        if (parsed && typeof parsed === "object") states.push(parsed);
+      } catch {}
     }
-    if (!raw) return null;
-    const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
-    const parsed = JSON.parse(fenced ? fenced[1] : raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
+    return __ndw_mergeProgressStates(states);
   } catch (error) {
     console.error("[note-definitions] WeRead progress load failed", error);
     return null;
@@ -16977,7 +17018,7 @@ function __ndw_saveProgress(app, patch) {
         }
       }
       const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
-      await adapter.write(__NDW_PROGRESS_PATH, markdown);
+      await adapter.write(__ndw_progressDevicePath(), markdown);
     } catch (error) {
       console.error("[note-definitions] WeRead progress save failed", error);
     }
@@ -18724,7 +18765,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   startProgressWatcher() {
     if (this.progressModifyRef) return;
     this.progressModifyRef = this.app.vault.on("modify", (file) => {
-      if (file?.path === __NDW_PROGRESS_PATH) void this.syncProgressFromDisk();
+      if (file?.path?.startsWith("WeRead/nd-weread-progress")) void this.syncProgressFromDisk();
     });
     this.progressPollTimer = window.setInterval(() => void this.syncProgressFromDisk(), 2000);
     void this.syncProgressFromDisk();
