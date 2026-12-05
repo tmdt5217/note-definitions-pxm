@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.80
+# Note-Definitions_PXM 0.43.81
 
-- 桌面端 Edit Definition 弹窗改为使用窗口面积：更宽、更高，定义编辑区自动撑满。手机端布局不变。
+- 编辑词条弹窗保持原有外框尺寸，内部改为纵向 flex：压缩标题/间距，定义编辑区自动吸收剩余高度。

@@ -4168,22 +4168,17 @@ body.is-mobile .ndw-all-terms-list {
   scroll-behavior: auto !important;
 }
 
-/* Desktop Edit Definition: use the available window instead of the narrow default modal. */
+
+/* Desktop Edit Definition: keep the outer modal size, remove inner dead space, let inputs use it. */
 @media (min-width: 769px) and (pointer: fine) {
-  .modal:has(.nd-definition-form) {
-    width: min(92vw, 1200px) !important;
-    max-width: min(92vw, 1200px) !important;
-    height: min(86vh, 1000px) !important;
-    max-height: min(86vh, 1000px) !important;
-  }
   .modal:has(.nd-definition-form) .modal-content.nd-definition-form {
     display: flex !important;
     flex-direction: column !important;
-    height: auto !important;
+    height: 100% !important;
     max-height: none !important;
     min-height: 0;
     overflow: hidden !important;
-    padding: 10px 14px 12px !important;
+    padding: 6px 8px 8px !important;
     box-sizing: border-box !important;
   }
   .nd-definition-form > .edit-modal-section-header,
@@ -4193,9 +4188,16 @@ body.is-mobile .ndw-all-terms-list {
   .nd-definition-form > .edit-modal-actions {
     flex: 0 0 auto;
   }
+  .nd-definition-form .edit-modal-section-header {
+    margin-top: 0;
+    margin-bottom: 2px;
+  }
+  .nd-definition-form > textarea.edit-modal-aliases {
+    margin-bottom: 2px;
+  }
   .nd-definition-form .nd-definition-markdown-editor {
     flex: 1 1 auto !important;
-    min-height: 180px !important;
+    min-height: var(--nd-definition-min-height) !important;
     max-height: none !important;
     margin-bottom: 4px;
   }
@@ -4216,11 +4218,11 @@ body.is-mobile .ndw-all-terms-list {
   }
   .nd-definition-form textarea.edit-modal-textarea {
     flex: 1 1 auto;
-    min-height: 180px;
+    min-height: var(--nd-definition-min-height);
     max-height: none;
     height: auto;
   }
   .nd-definition-form .edit-modal-actions {
-    margin-top: 6px;
+    margin-top: 4px;
   }
 }
