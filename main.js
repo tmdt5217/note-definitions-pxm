@@ -983,13 +983,6 @@ var require_pxm_main = __commonJS({
             this.display();
           });
         });
-        new import_obsidian14.Setting(containerEl)
-          .setName("\u540C\u6B65\u6B63\u6587\u8BCD\u6761\u5230\u54C8\u5E0C\u5206\u7247")
-          .setDesc("\u628A\u5DF2\u6CE8\u518C\u4F46\u8FD8\u6CA1\u6709\u5199\u5165\u5B9A\u4E49\u5206\u7247\u7684\u6B63\u6587\u8BCD\u6761\u8865\u9F50\uFF1B\u53EF\u91CD\u590D\u6267\u884C\uFF0C\u4E0D\u4F1A\u91CD\u590D\u5199\u5165\u3002")
-          .addButton((button) => button
-            .setButtonText("\u540C\u6B65\u5230\u5206\u7247")
-            .setCta()
-            .onClick(() => void __ndw_mirrorAllNoteTerms(this.app)));
         if (!this.settings.manualLinkOnly) {
         new import_obsidian14.Setting(containerEl).setName("\u6838\u5FC3\u5E93\u76EE\u5F55").setDesc("\u5B58\u653E 5000\u201310000 \u6761\u9AD8\u9891\u8BCD\u6761\u3002\u6838\u5FC3\u5E93\u4F7F\u7528\u5B8C\u6574\u7F16\u8F91\u5668\u529F\u80FD\uFF1B\u5176\u4F59\u8BCD\u6761\u4ECD\u5728\u5916\u5E93\u53EA\u4F9B\u641C\u7D22\u3002").addText((component) => {
           component.setValue(this.settings.coreDefFolder || "Attachments_all/core definitions");
@@ -6083,24 +6076,6 @@ ${issues.join("\n")}`);
       const { word, startPos } = trigger;
       showAutocomplete(editor, word, startPos);
     }
-    function __ndw_recordRecentDefinitionVisit(app, key, word, meta = {}) {
-      if (!app || !key) return;
-      try {
-        const storageKey = encyclopediaRecentKey(app);
-        let list = [];
-        try {
-          const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
-          if (Array.isArray(parsed)) list = parsed;
-        } catch {}
-        list = list.filter((item) => item?.key !== key);
-        list.unshift({ ...meta, key, word: String(word || ""), at: Date.now() });
-        if (list.length > 100) list.length = 100;
-        localStorage.setItem(storageKey, JSON.stringify(list));
-      } catch {}
-      try { app.workspace.trigger("note-definitions-recent-visits-changed"); } catch {}
-      void __ndw_recordSyncedVisit(app, key, word, meta);
-    }
-
     var EncyclopediaView = class extends import_obsidian112.ItemView {
       constructor(leaf) {
         super(leaf);
@@ -6213,7 +6188,13 @@ ${issues.join("\n")}`);
         }
       }
       _addRecentDef(def) {
-        __ndw_recordRecentDefinitionVisit(this.app, def.key, def.word);
+        this._recentDefs = this._loadRecentDefs();
+        this._recentDefs = this._recentDefs.filter((d) => d.__readingKnowledge || d.key !== def.key);
+        this._recentDefs.unshift({ key: def.key, word: def.word, at: Date.now() });
+        if (this._recentDefs.length > 100)
+          this._recentDefs.length = 100;
+        this._saveRecentDefs();
+        void __ndw_recordSyncedVisit(this.app, def.key, def.word);
       }
       async _mergeSyncedRecentDefs(force = false) {
         const remote = await __ndw_readSyncedVisits(this.app, force);
@@ -6262,22 +6243,7 @@ ${issues.join("\n")}`);
             if (results.length >= count)
               break;
           } else if (item.word) {
-            const def = item.source === "note" && item.notePath
-              ? {
-                key: item.key,
-                word: item.word,
-                displayWord: item.display || item.word,
-                source: "note",
-                notePath: item.notePath,
-                filePath: item.notePath,
-                line: item.line,
-                column: item.column,
-                heading: item.heading,
-                definition: item.definition,
-                linkText: `${item.notePath}#${item.heading || ""}`
-              }
-              : { key: item.key, word: item.word, linkText: item.word };
-            results.push({ label: item.word, def });
+            results.push({ label: item.word, def: { key: item.key, word: item.word, linkText: item.word } });
             if (results.length >= count)
               break;
           }
@@ -6973,7 +6939,6 @@ ${issues.join("\n")}`);
             await this._termIndex.__ready;
             rows = await this._termIndex.query({ q, limit: 30 });
           }
-          rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, rows));
           return rows.map((entry) => ({
             label: entry.word,
             aliasHit: (entry.aliases || []).find((alias) => __ndw_norm(alias).includes(q)) || null,
@@ -7443,10 +7408,6 @@ ${issues.join("\n")}`);
         injectGlobals(settings, this.app, window);
         window.__ndwSkipBaseIndex = false;
         await __ndw_migrateLegacyStateFiles(this.app);
-        void __ndw_loadMirrorRegistry(this.app).then(() => this.app.workspace.trigger("note-definitions-changed"));
-        this.registerEvent(this.app.vault.on("modify", (file) => {
-          if (file?.path === __NDW_MIRROR_REGISTRY_PATH) void __ndw_loadMirrorRegistry(this.app, true).then(() => this.app.workspace.trigger("note-definitions-changed"));
-        }));
         this.registerEvent(this.app.workspace.on("note-definitions-changed", () => {
           if (window.__ndwSkipTermIndexInvalidate) return;
           if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
@@ -17852,7 +17813,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
         ? __ndw_citationDefinition(current, this.source, this.blankCitationSource)
         : __ndw_stripCitation(current));
     });
-    const initialDefinition = __ndw_plainDefinition(this.highlight.text.trim());
+    const defaultCitation = this.highlight.chapter === "笔记选中" && Boolean(this.source) && !this.blankCitationSource;
+    if (defaultCitation) {
+      this.citationInput.checked = true;
+      this.citationBox?.classList.add("is-checked");
+    }
+    const plainDefinition = __ndw_plainDefinition(this.highlight.text.trim());
+    const initialDefinition = defaultCitation
+      ? __ndw_citationDefinition(plainDefinition, this.source, false)
+      : plainDefinition;
     this.definitionEditor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(
       this.app,
       this.contentEl,
@@ -20054,7 +20023,6 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     const cutoff = this.days > 0 ? Date.now() - this.days * 86400000 : 0;
     const query = this.query.trim().toLowerCase();
     this._termsFilter = (entry) => {
-      if (!__ndw_obsidian.Platform.isMobile && __ndw_isMirrorRow(entry)) return false;
       if (this.coreOnly && entry.tier !== "core") return false;
       if (query) {
         const haystack = `${entry.word} ${(entry.aliases || []).join(" ")} ${entry.definition}`.toLowerCase();
@@ -20084,13 +20052,13 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     try {
       let page;
       if (this.query.trim()) {
-        const total = __ndw_visibleTermCount(await this.termIndex.count());
+        const total = await this.termIndex.count();
         if (total > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true) {
           if (!this._largeSearchNoticeShown) {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: this.query.trim(), limit: 5000 })));
+          const rows = await this.termIndex.query({ q: this.query.trim(), limit: 5000 });
           const matches = rows.filter(this._termsFilter);
           matches.sort((a, b) => {
             const dir = this.sortOrder === "asc" ? 1 : -1;
@@ -20133,7 +20101,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       }
       this.alignRowCheckboxes();
       window.requestAnimationFrame(() => this.alignRowCheckboxes());
-      const total = __ndw_visibleTermCount(await this.termIndex.count());
+      const total = await this.termIndex.count();
       this.countEl?.setText(`${total} 条${this._loadedEntries.size ? ` · 已加载 ${this._loadedEntries.size}` : ""}`);
       if (!this._loadedEntries.size) {
         this.sentinelEl.setText("没有匹配的词条");
@@ -20697,11 +20665,11 @@ function __ndw_writeRecentsSoon(app) {
   }, 300);
 }
 
-async function __ndw_recordSyncedVisit(app, key, word, meta = {}) {
+async function __ndw_recordSyncedVisit(app, key, word) {
   if (!app || !key) return;
   const data = await __ndw_readRecents(app);
   const now = Date.now();
-  data.visits = [{ ...meta, key, word: String(word || ""), at: now }, ...data.visits.filter((item) => item?.key !== key)]
+  data.visits = [{ key, word: String(word || ""), at: now }, ...data.visits.filter((item) => item?.key !== key)]
     .filter((item) => item?.key && Number(item.at) > 0)
     .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
     .slice(0, 100);
@@ -21534,7 +21502,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       });
       return;
     }
-    this._cardTotal = __ndw_visibleTermCount(await this.termIndex.count());
+    this._cardTotal = await this.termIndex.count();
     this.entries = [];
     this.show();
     const skipAutoReview = window.__ndwSkipCardsAutoReview === true;
@@ -21612,7 +21580,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       if (this.termIndex) {
         this.termIndex.__ready = null;
         await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
-        this._cardTotal = __ndw_visibleTermCount(await this.termIndex.count());
+        this._cardTotal = await this.termIndex.count();
       }
       this.show();
     }, 350);
@@ -21823,7 +21791,6 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
 
   _cardFilter(stars, views, scores, query, cutoff) {
     return (entry) => {
-      if (!__ndw_obsidian.Platform.isMobile && __ndw_isMirrorRow(entry)) return false;
       const key = __ndw_cardKey(entry.word);
       const view = views[key] || {};
       const lastViewed = Number(view.last) || 0;
@@ -21871,7 +21838,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: query, limit: 5000 })));
+          const rows = await this.termIndex.query({ q: query, limit: 5000 });
           const matches = rows.filter(filter);
           const offset = this.currentList.length;
           page = { items: matches.slice(offset, offset + this._pageSize), nextCursor: null };
@@ -23660,12 +23627,7 @@ async function __ndw_syncNoteTermsForFile(app, file, { announce = true, text: pr
         pairs.push({ oldDisplay: entry.display || entry.word, oldWord: entry.word, newDisplay: next.display });
       }
     }
-    const previousWord = entry.word;
     Object.assign(entry, next);
-    if (previousWord !== entry.word) {
-      new __ndw_obsidian.Notice(`检测到词条改名：${previousWord} → ${entry.word}`, 5000);
-    }
-    if (changed) void __ndw_mirrorNoteTerm(app, entry, previousWord);
   }
   if (!changed) return entries.length;
   try {
@@ -24470,344 +24432,6 @@ function __ndw_cleanEmptyNdMarkersNearCursor(editor) {
   return count;
 }
 
-function __ndw_normNoteWord(value) {
-  return String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
-const __NDW_MIRROR_REGISTRY_PATH = "Attachments_all/nd-mirror-registry.md";
-let __ndwMirrorKeys = null;
-let __ndwMirrorRegistryPromise = null;
-let __ndwMirrorRegistryWriteTimer = null;
-
-function __ndw_mirrorKey(path, word) {
-  return `${String(path || "")}\u0000${__ndw_normNoteWord(word)}`;
-}
-
-async function __ndw_loadMirrorRegistry(app, force = false) {
-  if (!force && __ndwMirrorKeys) return __ndwMirrorKeys;
-  if (!force && __ndwMirrorRegistryPromise) return __ndwMirrorRegistryPromise;
-  __ndwMirrorRegistryPromise = (async () => {
-    const keys = new Set();
-    try {
-      const adapter = app?.vault?.adapter;
-      if (adapter && await adapter.exists(__NDW_MIRROR_REGISTRY_PATH)) {
-        const raw = await adapter.read(__NDW_MIRROR_REGISTRY_PATH);
-        const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
-        const parsed = JSON.parse(fenced ? fenced[1] : raw);
-        for (const entry of Object.values(parsed?.entries || {})) {
-          if (!entry?.path || !entry?.word) continue;
-          keys.add(__ndw_mirrorKey(entry.path, entry.word));
-        }
-      }
-    } catch {}
-    __ndwMirrorKeys = keys;
-    __ndwMirrorRegistryPromise = null;
-    return keys;
-  })();
-  return __ndwMirrorRegistryPromise;
-}
-
-function __ndw_isMirrorRow(row) {
-  if (!row || !__ndwMirrorKeys) return false;
-  return __ndwMirrorKeys.has(__ndw_mirrorKey(row.filePath || row.notePath || "", row.word));
-}
-
-function __ndw_visibleTermCount(rawCount) {
-  const count = Number(rawCount) || 0;
-  if (__ndw_obsidian.Platform.isMobile) return count;
-  return Math.max(0, count - (__ndwMirrorKeys?.size || 0));
-}
-
-function __ndw_filterMirrorRows(rows) {
-  if (__ndw_obsidian.Platform.isMobile) return rows;
-  return (rows || []).filter((row) => !__ndw_isMirrorRow(row));
-}
-
-async function __ndw_writeMirrorRegistry(app) {
-  if (__ndwMirrorRegistryWriteTimer) window.clearTimeout(__ndwMirrorRegistryWriteTimer);
-  __ndwMirrorRegistryWriteTimer = window.setTimeout(async () => {
-    __ndwMirrorRegistryWriteTimer = null;
-    try {
-      const adapter = app?.vault?.adapter;
-      if (!adapter) return;
-      const entries = {};
-      for (const key of __ndwMirrorKeys || []) {
-        const [path, word] = key.split("\u0000");
-        entries[key] = { path, word };
-      }
-      const markdown = `# ND 镜像分片登记\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify({ version: 1, entries }, null, 2)}\n\`\`\`\n`;
-      await adapter.write(__NDW_MIRROR_REGISTRY_PATH, markdown);
-    } catch (error) {
-      console.warn("[note-definitions] mirror registry save failed", error);
-    }
-  }, 300);
-}
-
-function __ndw_markMirror(app, path, word) {
-  if (!path || !word) return;
-  __ndwMirrorKeys ||= new Set();
-  __ndwMirrorKeys.add(__ndw_mirrorKey(path, word));
-  void __ndw_writeMirrorRegistry(app);
-  try { app.workspace.trigger("note-definitions-changed"); } catch {}
-}
-
-function __ndw_unmarkMirror(app, path, word) {
-  if (!path || !word || !__ndwMirrorKeys) return;
-  __ndwMirrorKeys.delete(__ndw_mirrorKey(path, word));
-  void __ndw_writeMirrorRegistry(app);
-  try { app.workspace.trigger("note-definitions-changed"); } catch {}
-}
-
-function __ndw_noteTermMap(app) {
-  const map = new Map();
-  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
-  for (const term of terms) {
-    if (!term?.word || !term.notePath) continue;
-    const key = __ndw_normNoteWord(term.word);
-    if (key) map.set(key, term);
-  }
-  return map;
-}
-
-function __ndw_preferNoteTermRow(app, row) {
-  if (!row) return row;
-  const term = __ndw_noteTermMap(app).get(__ndw_normNoteWord(row.word));
-  if (!term) return row;
-  return {
-    ...row,
-    word: term.word,
-    displayWord: term.display || term.word,
-    aliases: Array.isArray(term.aliases) ? term.aliases : [],
-    definition: term.definition || row.definition,
-    filePath: term.notePath,
-    notePath: term.notePath,
-    line: term.line,
-    column: term.column,
-    heading: term.heading,
-    source: "note",
-    tier: "external"
-  };
-}
-
-function __ndw_preferNoteTermRows(app, rows) {
-  const map = __ndw_noteTermMap(app);
-  return (rows || []).map((row) => {
-    const term = map.get(__ndw_normNoteWord(row.word));
-    if (!term) return row;
-    return {
-      ...row,
-      word: term.word,
-      displayWord: term.display || term.word,
-      aliases: Array.isArray(term.aliases) ? term.aliases : [],
-      definition: term.definition || row.definition,
-      filePath: term.notePath,
-      notePath: term.notePath,
-      line: term.line,
-      column: term.column,
-      heading: term.heading,
-      source: "note",
-      tier: "external"
-    };
-  });
-}
-
-function __ndw_noteTermForWord(app, word) {
-  const target = __ndw_normNoteWord(word);
-  if (!target) return null;
-  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
-  return terms.find((term) => {
-    if (!term?.word || !term.notePath) return false;
-    if (__ndw_normNoteWord(term.word) === target) return true;
-    return (term.aliases || []).some((alias) => __ndw_normNoteWord(alias) === target);
-  }) || null;
-}
-
-async function __ndw_ensureNoteSourceId(app, file, entry, view = null) {
-  if (!app || !file || file.extension !== "md" || !entry) return "";
-  try {
-    let text = view?.file?.path === file.path && view?.editor
-      ? view.editor.getValue()
-      : await app.vault.read(file);
-    const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(text);
-    if (frontmatter) {
-      const match = /^nd-source-id:\s*(\S+)\s*$/mu.exec(frontmatter[1]);
-      if (match) { entry.sourceId = match[1]; return match[1]; }
-    }
-    const sourceId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    let next;
-    if (frontmatter) {
-      const closing = /\r?\n---[ \t]*(?:\r?\n|$)$/u.exec(frontmatter[0]);
-      const at = closing ? closing.index : frontmatter[0].length;
-      next = `${frontmatter[0].slice(0, at)}\nnd-source-id: ${sourceId}\n---\n${text.slice(frontmatter[0].length)}`;
-    } else {
-      next = `---\nnd-source-id: ${sourceId}\n---\n\n${text}`;
-    }
-    if (view?.file?.path === file.path && view?.editor) {
-      view.editor.setValue(next);
-      try { await view.save?.(); } catch {}
-      await app.vault.modify(file, next);
-    } else {
-      await app.vault.modify(file, next);
-    }
-    entry.sourceId = sourceId;
-    return sourceId;
-  } catch (error) {
-    console.warn("[note-definitions] source id write failed", error);
-    return "";
-  }
-}
-
-async function __ndw_findMirrorShard(app, word) {
-  const target = __ndw_normNoteWord(word);
-  if (!target) return null;
-  const root = String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").replace(/\/+$/u, "");
-  const idx = window.__ndwSharedTermIndex;
-  if (idx?.db) {
-    try {
-      const rows = await idx.query({ q: word, limit: 30 });
-      const hit = rows.find((row) => __ndw_normNoteWord(row.word) === target && String(row.filePath || "").startsWith(`${root}/shards/`));
-      if (hit) return { path: hit.filePath, word: hit.word };
-    } catch {}
-  }
-  try {
-    const files = app.vault.getMarkdownFiles().filter((file) => String(file.path || "").startsWith(`${root}/shards/`));
-    for (const file of files) {
-      const text = await app.vault.cachedRead(file);
-      const re = /^#\s+(.+?)\s*$/gmu;
-      let match;
-      while ((match = re.exec(text))) {
-        if (__ndw_normNoteWord(match[1]) === target) return { path: file.path, word: match[1].trim() };
-      }
-    }
-  } catch {}
-  return null;
-}
-
-async function __ndw_mirrorNoteTerm(app, entry, previousWord = "") {
-  const sharded = window.NoteDefinition?.shardedDefinitions;
-  if (!sharded || !entry?.word || !String(entry.definition || "").trim()) return false;
-  const candidate = {
-    word: String(entry.word).trim(),
-    aliases: Array.isArray(entry.aliases) ? entry.aliases : [],
-    definition: String(entry.definition || ""),
-    sourcePath: String(entry.notePath || entry.filePath || "")
-  };
-  try {
-    if (previousWord && __ndw_normNoteWord(previousWord) !== __ndw_normNoteWord(candidate.word)) {
-      const old = await __ndw_findMirrorShard(app, previousWord);
-      if (old) {
-        const result = await sharded.rename({ path: old.path, word: old.word }, candidate);
-        __ndw_unmarkMirror(app, old.path, old.word);
-        __ndw_markMirror(app, result?.path || old.path, candidate.word);
-        return true;
-      }
-    }
-    const existing = await __ndw_findMirrorShard(app, candidate.word);
-    if (existing) {
-      const result = await sharded.update({ path: existing.path, word: existing.word }, candidate);
-      __ndw_markMirror(app, result?.path || existing.path, candidate.word);
-    } else {
-      const result = await sharded.add(candidate);
-      __ndw_markMirror(app, result?.path, candidate.word);
-    }
-    return true;
-  } catch (error) {
-    console.warn("[note-definitions] mirror term failed", error);
-    return false;
-  }
-}
-
-async function __ndw_mirrorAllNoteTerms(app) {
-  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
-  let done = 0;
-  for (const entry of terms) {
-    if (!entry?.word || !String(entry.definition || "").trim()) continue;
-    if (await __ndw_mirrorNoteTerm(app, entry)) done += 1;
-  }
-  new __ndw_obsidian.Notice(`已镜像 ${done} 条正文词条到哈希分片；索引正在刷新。`, 6000);
-}
-
-async function __ndw_registerNoteTerm(app, editor, view) {
-  const selection = __ndw_splitWrappingMarkers(editor?.getSelection?.() || "");
-  const parsedTerm = __ndw_parseTermDisplay(selection.word);
-  const selected = parsedTerm.word;
-  const displayWord = parsedTerm.display;
-  if (!selected) {
-    new __ndw_obsidian.Notice("请先选中一个词条名。");
-    return;
-  }
-  if (/\r|\n/u.test(selected)) {
-    new __ndw_obsidian.Notice("词条名不能包含换行。");
-    return;
-  }
-  const file = view?.file || app.workspace.getActiveFile();
-  if (!file) {
-    new __ndw_obsidian.Notice("当前没有活动笔记。");
-    return;
-  }
-  const duplicate = await window.__ndwLookupIndexedDefinition?.(selected);
-  if (duplicate && String(duplicate.word || "").trim().toLowerCase() === selected.toLowerCase()) {
-    new __ndw_obsidian.Notice(`词条“${selected}”已存在，注册失败。同义词重复不会阻止注册。`, 6000);
-    return;
-  }
-  const from = editor.getCursor("from");
-  const termLine = from.line;
-  const originalLine = editor.getLine(termLine) || "";
-  const headingMatch = /^#{1,6}\s+(.+?)\s*$/u.exec(originalLine);
-  let heading = headingMatch ? headingMatch[1].trim() : "";
-  if (!heading) {
-    for (let i = termLine - 1; i >= 0; i -= 1) {
-      const m = /^#{1,6}\s+(.+?)\s*$/u.exec(editor.getLine(i) || "");
-      if (m) { heading = m[1].trim(); break; }
-    }
-  }
-  editor.replaceSelection(`${selection.prefix}{{nd:${displayWord}}}${selection.suffix}`);
-  const allLines = [];
-  for (let i = 0; i < editor.lineCount(); i += 1) allLines.push(editor.getLine(i) || "");
-  const definition = __ndw_noteTermDefinitionAt(allLines, termLine);
-  const settings = window.NoteDefinition?.settings;
-  if (!settings) return;
-  if (!Array.isArray(settings.noteTerms)) settings.noteTerms = [];
-  const entry = {
-    word: selected,
-    display: displayWord,
-    aliases: parsedTerm.aliases,
-    notePath: file.path,
-    line: termLine,
-    column: from.ch,
-    heading,
-    definition,
-    addedAt: Date.now()
-  };
-  settings.noteTerms = settings.noteTerms.filter((item) => !(item && item.notePath === file.path && String(item.word || "") === selected));
-  settings.noteTerms.push(entry);
-  __ndw_recordTermTime(selected, entry.addedAt, "created");
-  try {
-    const plugin = app.plugins.plugins["note-definitions-pxm"];
-    await plugin?.saveData?.(settings);
-  } catch (error) {
-    console.warn("[note-definitions] note term save failed", error);
-  }
-  const idx = window.__ndwSharedTermIndex;
-  if (idx?.db && typeof idx.syncNoteTerms === "function") {
-    await idx.syncNoteTerms(file.path, settings.noteTerms.filter((item) => item?.notePath === file.path));
-  } else if (idx) {
-    idx.__ready = null;
-  }
-  const recentKey = `note:${file.path}:${termLine}:${__ndw_norm(selected)}`;
-  __ndw_recordRecentDefinitionVisit(app, recentKey, selected, {
-    source: "note",
-    notePath: file.path,
-    line: termLine,
-    column: from.ch,
-    heading,
-    definition,
-    display: displayWord
-  });
-  void __ndw_ensureNoteSourceId(app, file, entry, view).then(() => __ndw_mirrorNoteTerm(app, entry));
-  new __ndw_obsidian.Notice(`已注册笔记词条：${selected}${definition ? "" : "（未找到连续定义段落）"}`, 5000);
-}
-
 function __ndw_expandSelectionToWord(editor, from, to) {
   if (!editor?.getLine || !from || !to || from.line !== to.line) return { from, to };
   const line = editor.getLine(from.line) || "";
@@ -25143,12 +24767,6 @@ async function __ndw_openDictionaryProtocol(app, params) {
       }
     });
     this.addCommand({
-      id: "register-note-term",
-      name: "注册ND词条",
-      icon: "book-plus",
-      editorCallback: (editor, view) => void __ndw_registerNoteTerm(this.app, editor, view)
-    });
-    this.addCommand({
       id: "convert-selection-to-dictionary-link",
       name: "将选中词汇转为ND链接",
       icon: "book-open",
@@ -25163,11 +24781,6 @@ async function __ndw_openDictionaryProtocol(app, params) {
       menu.addItem((item) => {
         item.setTitle("插入ND链接").setIcon("book-open").onClick(() => {
           void __ndw_insertDictionaryLink(this.app, editor);
-        });
-      });
-      menu.addItem((item) => {
-        item.setTitle("注册ND词条").setIcon("book-plus").onClick(() => {
-          void __ndw_registerNoteTerm(this.app, editor, view);
         });
       });
     }));
@@ -25188,7 +24801,6 @@ async function __ndw_openDictionaryProtocol(app, params) {
       if (!file) return;
       const line = editor.getCursor().line;
       if (!String(editor.getLine(line) || "").includes("{{nd:")) return;
-      if (String(file.path || "").startsWith("file:")) __ndw_scheduleNoteTermSync(this.app, file);
       const previous = invalidMarkerTimers.get(editor);
       if (previous) window.clearTimeout(previous);
       const timer = window.setTimeout(() => {
@@ -25522,11 +25134,6 @@ async function __ndw_openDictionaryProtocol(app, params) {
       callback: () => void __ndw_openConceptCardsView(this.app)
     });
     this.addCommand({
-      id: "mirror-note-terms-to-shards",
-      name: "同步正文词条到哈希分片",
-      callback: () => void __ndw_mirrorAllNoteTerms(this.app)
-    });
-    this.addCommand({
       id: "core-promote-5000",
       name: "核心库：加入前 5000 条",
       callback: () => void window.__ndwCore?.promoteFirst?.(5000)
@@ -25694,11 +25301,7 @@ async function __ndw_lookupIndexedDefinition(word){
       const found = await idx.query({q:query,limit:20});
       for (const entry of found) if (!rows.some((row) => row.key === entry.key)) rows.push(entry);
     }
-    const matches=__ndw_filterMirrorRows(rows.filter(entry=>__ndw_cleanTermMarkup(entry.word).toLowerCase()===target || __ndw_cleanTermMarkup(entry.displayWord).toLowerCase()===target || (entry.aliases||[]).some(alias=>__ndw_cleanTermMarkup(alias).toLowerCase()===target)));
-    const noteTerm=__ndw_noteTermForWord(app, target);
-    if(noteTerm){
-      return { key:noteTerm.key || `note:${noteTerm.notePath}:${noteTerm.line || 0}:${target}`, word:noteTerm.word, displayWord:noteTerm.display || noteTerm.word, aliases:noteTerm.aliases || [], definition:noteTerm.definition || "", filePath:noteTerm.notePath, notePath:noteTerm.notePath, line:noteTerm.line, column:noteTerm.column, heading:noteTerm.heading || "", source:"note", file:app.vault.getAbstractFileByPath(noteTerm.notePath) || null };
-    }
+    const matches=rows.filter(entry=>__ndw_cleanTermMarkup(entry.word).toLowerCase()===target || __ndw_cleanTermMarkup(entry.displayWord).toLowerCase()===target || (entry.aliases||[]).some(alias=>__ndw_cleanTermMarkup(alias).toLowerCase()===target));
     const hit=matches.find(entry=>entry.source==="note")||matches[0];
     if(!hit) return null;
     const sourcePath=hit.notePath||hit.filePath||"";
