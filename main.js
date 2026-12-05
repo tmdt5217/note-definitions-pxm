@@ -6973,7 +6973,7 @@ ${issues.join("\n")}`);
             await this._termIndex.__ready;
             rows = await this._termIndex.query({ q, limit: 30 });
           }
-          rows = __ndw_preferNoteTermRows(this.app, rows);
+          rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, rows));
           return rows.map((entry) => ({
             label: entry.word,
             aliasHit: (entry.aliases || []).find((alias) => __ndw_norm(alias).includes(q)) || null,
@@ -7443,6 +7443,10 @@ ${issues.join("\n")}`);
         injectGlobals(settings, this.app, window);
         window.__ndwSkipBaseIndex = false;
         await __ndw_migrateLegacyStateFiles(this.app);
+        void __ndw_loadMirrorRegistry(this.app).then(() => this.app.workspace.trigger("note-definitions-changed"));
+        this.registerEvent(this.app.vault.on("modify", (file) => {
+          if (file?.path === __NDW_MIRROR_REGISTRY_PATH) void __ndw_loadMirrorRegistry(this.app, true).then(() => this.app.workspace.trigger("note-definitions-changed"));
+        }));
         this.registerEvent(this.app.workspace.on("note-definitions-changed", () => {
           if (window.__ndwSkipTermIndexInvalidate) return;
           if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
@@ -20050,6 +20054,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     const cutoff = this.days > 0 ? Date.now() - this.days * 86400000 : 0;
     const query = this.query.trim().toLowerCase();
     this._termsFilter = (entry) => {
+      if (!__ndw_obsidian.Platform.isMobile && __ndw_isMirrorRow(entry)) return false;
       if (this.coreOnly && entry.tier !== "core") return false;
       if (query) {
         const haystack = `${entry.word} ${(entry.aliases || []).join(" ")} ${entry.definition}`.toLowerCase();
@@ -20085,7 +20090,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = __ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: this.query.trim(), limit: 5000 }));
+          const rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: this.query.trim(), limit: 5000 })));
           const matches = rows.filter(this._termsFilter);
           matches.sort((a, b) => {
             const dir = this.sortOrder === "asc" ? 1 : -1;
@@ -21818,6 +21823,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
 
   _cardFilter(stars, views, scores, query, cutoff) {
     return (entry) => {
+      if (!__ndw_obsidian.Platform.isMobile && __ndw_isMirrorRow(entry)) return false;
       const key = __ndw_cardKey(entry.word);
       const view = views[key] || {};
       const lastViewed = Number(view.last) || 0;
@@ -21865,7 +21871,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = __ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: query, limit: 5000 }));
+          const rows = __ndw_filterMirrorRows(__ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: query, limit: 5000 })));
           const matches = rows.filter(filter);
           const offset = this.currentList.length;
           page = { items: matches.slice(offset, offset + this._pageSize), nextCursor: null };
@@ -24468,6 +24474,84 @@ function __ndw_normNoteWord(value) {
   return String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
+const __NDW_MIRROR_REGISTRY_PATH = "Attachments_all/nd-mirror-registry.md";
+let __ndwMirrorKeys = null;
+let __ndwMirrorRegistryPromise = null;
+let __ndwMirrorRegistryWriteTimer = null;
+
+function __ndw_mirrorKey(path, word) {
+  return `${String(path || "")}\u0000${__ndw_normNoteWord(word)}`;
+}
+
+async function __ndw_loadMirrorRegistry(app, force = false) {
+  if (!force && __ndwMirrorKeys) return __ndwMirrorKeys;
+  if (!force && __ndwMirrorRegistryPromise) return __ndwMirrorRegistryPromise;
+  __ndwMirrorRegistryPromise = (async () => {
+    const keys = new Set();
+    try {
+      const adapter = app?.vault?.adapter;
+      if (adapter && await adapter.exists(__NDW_MIRROR_REGISTRY_PATH)) {
+        const raw = await adapter.read(__NDW_MIRROR_REGISTRY_PATH);
+        const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
+        const parsed = JSON.parse(fenced ? fenced[1] : raw);
+        for (const entry of Object.values(parsed?.entries || {})) {
+          if (!entry?.path || !entry?.word) continue;
+          keys.add(__ndw_mirrorKey(entry.path, entry.word));
+        }
+      }
+    } catch {}
+    __ndwMirrorKeys = keys;
+    __ndwMirrorRegistryPromise = null;
+    return keys;
+  })();
+  return __ndwMirrorRegistryPromise;
+}
+
+function __ndw_isMirrorRow(row) {
+  if (!row || !__ndwMirrorKeys) return false;
+  return __ndwMirrorKeys.has(__ndw_mirrorKey(row.filePath || row.notePath || "", row.word));
+}
+
+function __ndw_filterMirrorRows(rows) {
+  if (__ndw_obsidian.Platform.isMobile) return rows;
+  return (rows || []).filter((row) => !__ndw_isMirrorRow(row));
+}
+
+async function __ndw_writeMirrorRegistry(app) {
+  if (__ndwMirrorRegistryWriteTimer) window.clearTimeout(__ndwMirrorRegistryWriteTimer);
+  __ndwMirrorRegistryWriteTimer = window.setTimeout(async () => {
+    __ndwMirrorRegistryWriteTimer = null;
+    try {
+      const adapter = app?.vault?.adapter;
+      if (!adapter) return;
+      const entries = {};
+      for (const key of __ndwMirrorKeys || []) {
+        const [path, word] = key.split("\u0000");
+        entries[key] = { path, word };
+      }
+      const markdown = `# ND 镜像分片登记\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify({ version: 1, entries }, null, 2)}\n\`\`\`\n`;
+      await adapter.write(__NDW_MIRROR_REGISTRY_PATH, markdown);
+    } catch (error) {
+      console.warn("[note-definitions] mirror registry save failed", error);
+    }
+  }, 300);
+}
+
+function __ndw_markMirror(app, path, word) {
+  if (!path || !word) return;
+  __ndwMirrorKeys ||= new Set();
+  __ndwMirrorKeys.add(__ndw_mirrorKey(path, word));
+  void __ndw_writeMirrorRegistry(app);
+  try { app.workspace.trigger("note-definitions-changed"); } catch {}
+}
+
+function __ndw_unmarkMirror(app, path, word) {
+  if (!path || !word || !__ndwMirrorKeys) return;
+  __ndwMirrorKeys.delete(__ndw_mirrorKey(path, word));
+  void __ndw_writeMirrorRegistry(app);
+  try { app.workspace.trigger("note-definitions-changed"); } catch {}
+}
+
 function __ndw_noteTermMap(app) {
   const map = new Map();
   const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
@@ -24606,13 +24690,20 @@ async function __ndw_mirrorNoteTerm(app, entry, previousWord = "") {
     if (previousWord && __ndw_normNoteWord(previousWord) !== __ndw_normNoteWord(candidate.word)) {
       const old = await __ndw_findMirrorShard(app, previousWord);
       if (old) {
-        await sharded.rename({ path: old.path, word: old.word }, candidate);
+        const result = await sharded.rename({ path: old.path, word: old.word }, candidate);
+        __ndw_unmarkMirror(app, old.path, old.word);
+        __ndw_markMirror(app, result?.path || old.path, candidate.word);
         return true;
       }
     }
     const existing = await __ndw_findMirrorShard(app, candidate.word);
-    if (existing) await sharded.update({ path: existing.path, word: existing.word }, candidate);
-    else await sharded.add(candidate);
+    if (existing) {
+      const result = await sharded.update({ path: existing.path, word: existing.word }, candidate);
+      __ndw_markMirror(app, result?.path || existing.path, candidate.word);
+    } else {
+      const result = await sharded.add(candidate);
+      __ndw_markMirror(app, result?.path, candidate.word);
+    }
     return true;
   } catch (error) {
     console.warn("[note-definitions] mirror term failed", error);
@@ -25597,7 +25688,7 @@ async function __ndw_lookupIndexedDefinition(word){
       const found = await idx.query({q:query,limit:20});
       for (const entry of found) if (!rows.some((row) => row.key === entry.key)) rows.push(entry);
     }
-    const matches=rows.filter(entry=>__ndw_cleanTermMarkup(entry.word).toLowerCase()===target || __ndw_cleanTermMarkup(entry.displayWord).toLowerCase()===target || (entry.aliases||[]).some(alias=>__ndw_cleanTermMarkup(alias).toLowerCase()===target));
+    const matches=__ndw_filterMirrorRows(rows.filter(entry=>__ndw_cleanTermMarkup(entry.word).toLowerCase()===target || __ndw_cleanTermMarkup(entry.displayWord).toLowerCase()===target || (entry.aliases||[]).some(alias=>__ndw_cleanTermMarkup(alias).toLowerCase()===target)));
     const noteTerm=__ndw_noteTermForWord(app, target);
     if(noteTerm){
       return { key:noteTerm.key || `note:${noteTerm.notePath}:${noteTerm.line || 0}:${target}`, word:noteTerm.word, displayWord:noteTerm.display || noteTerm.word, aliases:noteTerm.aliases || [], definition:noteTerm.definition || "", filePath:noteTerm.notePath, notePath:noteTerm.notePath, line:noteTerm.line, column:noteTerm.column, heading:noteTerm.heading || "", source:"note", file:app.vault.getAbstractFileByPath(noteTerm.notePath) || null };

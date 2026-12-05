@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.75
+# Note-Definitions_PXM 0.43.76
 
-- 同名词条优先使用 source: note 的正文词条，搜索、词条管理和概念卡片不会优先落到哈希分片镜像。
+- 镜像分片登记到 nd-mirror-registry；桌面端搜索、词条管理、概念卡片过滤镜像记录，手机端仍可读取。
