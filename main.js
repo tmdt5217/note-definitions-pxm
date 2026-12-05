@@ -18818,8 +18818,11 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const viewport = this.contentEl;
     const bar = this.topActions.getBoundingClientRect();
     const row = lastRow.getBoundingClientRect();
-    // Give the final row enough scroll range to reach the sticky bar.
-    const height = Math.max(0, Math.ceil(viewport.clientHeight - bar.height - row.height));
+    const list = this.contentEl.querySelector(".ndw-reading-highlights");
+    const contentFits = Boolean(list && list.getBoundingClientRect().height <= viewport.clientHeight - bar.height);
+    // Only reserve space when the list itself is taller than the viewport; otherwise
+    // one or two highlights would leave a screenful of blank space after the list.
+    const height = contentFits ? 0 : Math.max(0, Math.ceil(viewport.clientHeight - bar.height - row.height));
     if (this.scrollSpacer.style.height !== `${height}px`) this.scrollSpacer.style.height = `${height}px`;
     if (!this.alignmentTarget || this.scrollGesture) return;
     for (let attempt = 0; attempt < 2; attempt += 1) {
