@@ -4167,3 +4167,60 @@ body.is-mobile .ndw-all-terms-list {
   overflow-anchor: none;
   scroll-behavior: auto !important;
 }
+
+/* Desktop Edit Definition: use the available window instead of the narrow default modal. */
+@media (min-width: 769px) and (pointer: fine) {
+  .modal:has(.nd-definition-form) {
+    width: min(92vw, 1200px) !important;
+    max-width: min(92vw, 1200px) !important;
+    height: min(86vh, 1000px) !important;
+    max-height: min(86vh, 1000px) !important;
+  }
+  .modal:has(.nd-definition-form) .modal-content.nd-definition-form {
+    display: flex !important;
+    flex-direction: column !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0;
+    overflow: hidden !important;
+    padding: 10px 14px 12px !important;
+    box-sizing: border-box !important;
+  }
+  .nd-definition-form > .edit-modal-section-header,
+  .nd-definition-form > textarea.edit-modal-aliases,
+  .nd-definition-form > .edit-modal-citation-actions,
+  .nd-definition-form > .nd-related-terms-field,
+  .nd-definition-form > .edit-modal-actions {
+    flex: 0 0 auto;
+  }
+  .nd-definition-form .nd-definition-markdown-editor {
+    flex: 1 1 auto !important;
+    min-height: 180px !important;
+    max-height: none !important;
+    margin-bottom: 4px;
+  }
+  .nd-definition-form .nd-definition-markdown-editor .markdown-source-view,
+  .nd-definition-form .nd-definition-markdown-editor .cm-editor {
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+  }
+  .nd-definition-form .nd-definition-markdown-editor .cm-scroller {
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow-y: auto !important;
+  }
+  .nd-definition-form .nd-definition-markdown-editor .cm-content {
+    min-height: 100% !important;
+  }
+  .nd-definition-form textarea.edit-modal-textarea {
+    flex: 1 1 auto;
+    min-height: 180px;
+    max-height: none;
+    height: auto;
+  }
+  .nd-definition-form .edit-modal-actions {
+    margin-top: 6px;
+  }
+}

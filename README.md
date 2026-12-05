@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.79
+# Note-Definitions_PXM 0.43.80
 
-- 正文涂抹创建词条时，来源引文使用 basename 双链，库内/库外切换时和普通笔记链接一样由 external-vault 改写。
+- 桌面端 Edit Definition 弹窗改为使用窗口面积：更宽、更高，定义编辑区自动撑满。手机端布局不变。
