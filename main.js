@@ -983,6 +983,13 @@ var require_pxm_main = __commonJS({
             this.display();
           });
         });
+        new import_obsidian14.Setting(containerEl)
+          .setName("\u540C\u6B65\u6B63\u6587\u8BCD\u6761\u5230\u54C8\u5E0C\u5206\u7247")
+          .setDesc("\u628A\u5DF2\u6CE8\u518C\u4F46\u8FD8\u6CA1\u6709\u5199\u5165\u5B9A\u4E49\u5206\u7247\u7684\u6B63\u6587\u8BCD\u6761\u8865\u9F50\uFF1B\u53EF\u91CD\u590D\u6267\u884C\uFF0C\u4E0D\u4F1A\u91CD\u590D\u5199\u5165\u3002")
+          .addButton((button) => button
+            .setButtonText("\u540C\u6B65\u5230\u5206\u7247")
+            .setCta()
+            .onClick(() => void __ndw_mirrorAllNoteTerms(this.app)));
         if (!this.settings.manualLinkOnly) {
         new import_obsidian14.Setting(containerEl).setName("\u6838\u5FC3\u5E93\u76EE\u5F55").setDesc("\u5B58\u653E 5000\u201310000 \u6761\u9AD8\u9891\u8BCD\u6761\u3002\u6838\u5FC3\u5E93\u4F7F\u7528\u5B8C\u6574\u7F16\u8F91\u5668\u529F\u80FD\uFF1B\u5176\u4F59\u8BCD\u6761\u4ECD\u5728\u5916\u5E93\u53EA\u4F9B\u641C\u7D22\u3002").addText((component) => {
           component.setValue(this.settings.coreDefFolder || "Attachments_all/core definitions");
