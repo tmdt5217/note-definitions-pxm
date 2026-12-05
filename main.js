@@ -6973,6 +6973,7 @@ ${issues.join("\n")}`);
             await this._termIndex.__ready;
             rows = await this._termIndex.query({ q, limit: 30 });
           }
+          rows = __ndw_preferNoteTermRows(this.app, rows);
           return rows.map((entry) => ({
             label: entry.word,
             aliasHit: (entry.aliases || []).find((alias) => __ndw_norm(alias).includes(q)) || null,
@@ -20084,7 +20085,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = await this.termIndex.query({ q: this.query.trim(), limit: 5000 });
+          const rows = __ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: this.query.trim(), limit: 5000 }));
           const matches = rows.filter(this._termsFilter);
           matches.sort((a, b) => {
             const dir = this.sortOrder === "asc" ? 1 : -1;
@@ -21864,7 +21865,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
             this._largeSearchNoticeShown = true;
             new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
           }
-          const rows = await this.termIndex.query({ q: query, limit: 5000 });
+          const rows = __ndw_preferNoteTermRows(this.app, await this.termIndex.query({ q: query, limit: 5000 }));
           const matches = rows.filter(filter);
           const offset = this.currentList.length;
           page = { items: matches.slice(offset, offset + this._pageSize), nextCursor: null };
@@ -24467,6 +24468,70 @@ function __ndw_normNoteWord(value) {
   return String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
+function __ndw_noteTermMap(app) {
+  const map = new Map();
+  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
+  for (const term of terms) {
+    if (!term?.word || !term.notePath) continue;
+    const key = __ndw_normNoteWord(term.word);
+    if (key) map.set(key, term);
+  }
+  return map;
+}
+
+function __ndw_preferNoteTermRow(app, row) {
+  if (!row) return row;
+  const term = __ndw_noteTermMap(app).get(__ndw_normNoteWord(row.word));
+  if (!term) return row;
+  return {
+    ...row,
+    word: term.word,
+    displayWord: term.display || term.word,
+    aliases: Array.isArray(term.aliases) ? term.aliases : [],
+    definition: term.definition || row.definition,
+    filePath: term.notePath,
+    notePath: term.notePath,
+    line: term.line,
+    column: term.column,
+    heading: term.heading,
+    source: "note",
+    tier: "external"
+  };
+}
+
+function __ndw_preferNoteTermRows(app, rows) {
+  const map = __ndw_noteTermMap(app);
+  return (rows || []).map((row) => {
+    const term = map.get(__ndw_normNoteWord(row.word));
+    if (!term) return row;
+    return {
+      ...row,
+      word: term.word,
+      displayWord: term.display || term.word,
+      aliases: Array.isArray(term.aliases) ? term.aliases : [],
+      definition: term.definition || row.definition,
+      filePath: term.notePath,
+      notePath: term.notePath,
+      line: term.line,
+      column: term.column,
+      heading: term.heading,
+      source: "note",
+      tier: "external"
+    };
+  });
+}
+
+function __ndw_noteTermForWord(app, word) {
+  const target = __ndw_normNoteWord(word);
+  if (!target) return null;
+  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
+  return terms.find((term) => {
+    if (!term?.word || !term.notePath) return false;
+    if (__ndw_normNoteWord(term.word) === target) return true;
+    return (term.aliases || []).some((alias) => __ndw_normNoteWord(alias) === target);
+  }) || null;
+}
+
 async function __ndw_ensureNoteSourceId(app, file, entry, view = null) {
   if (!app || !file || file.extension !== "md" || !entry) return "";
   try {
@@ -25533,6 +25598,10 @@ async function __ndw_lookupIndexedDefinition(word){
       for (const entry of found) if (!rows.some((row) => row.key === entry.key)) rows.push(entry);
     }
     const matches=rows.filter(entry=>__ndw_cleanTermMarkup(entry.word).toLowerCase()===target || __ndw_cleanTermMarkup(entry.displayWord).toLowerCase()===target || (entry.aliases||[]).some(alias=>__ndw_cleanTermMarkup(alias).toLowerCase()===target));
+    const noteTerm=__ndw_noteTermForWord(app, target);
+    if(noteTerm){
+      return { key:noteTerm.key || `note:${noteTerm.notePath}:${noteTerm.line || 0}:${target}`, word:noteTerm.word, displayWord:noteTerm.display || noteTerm.word, aliases:noteTerm.aliases || [], definition:noteTerm.definition || "", filePath:noteTerm.notePath, notePath:noteTerm.notePath, line:noteTerm.line, column:noteTerm.column, heading:noteTerm.heading || "", source:"note", file:app.vault.getAbstractFileByPath(noteTerm.notePath) || null };
+    }
     const hit=matches.find(entry=>entry.source==="note")||matches[0];
     if(!hit) return null;
     const sourcePath=hit.notePath||hit.filePath||"";
