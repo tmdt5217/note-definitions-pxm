@@ -23646,7 +23646,12 @@ async function __ndw_syncNoteTermsForFile(app, file, { announce = true, text: pr
         pairs.push({ oldDisplay: entry.display || entry.word, oldWord: entry.word, newDisplay: next.display });
       }
     }
+    const previousWord = entry.word;
     Object.assign(entry, next);
+    if (previousWord !== entry.word) {
+      new __ndw_obsidian.Notice(`检测到词条改名：${previousWord} → ${entry.word}`, 5000);
+    }
+    if (changed) void __ndw_mirrorNoteTerm(app, entry, previousWord);
   }
   if (!changed) return entries.length;
   try {
@@ -24451,6 +24456,89 @@ function __ndw_cleanEmptyNdMarkersNearCursor(editor) {
   return count;
 }
 
+function __ndw_normNoteWord(value) {
+  return String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+async function __ndw_ensureNoteSourceId(app, file, entry) {
+  if (!app || !file || file.extension !== "md" || !entry) return "";
+  try {
+    let text = await app.vault.read(file);
+    const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(text);
+    if (frontmatter) {
+      const match = /^nd-source-id:\s*(\S+)\s*$/mu.exec(frontmatter[1]);
+      if (match) { entry.sourceId = match[1]; return match[1]; }
+    }
+    const sourceId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let next;
+    if (frontmatter) {
+      const closing = /\r?\n---[ \t]*(?:\r?\n|$)$/u.exec(frontmatter[0]);
+      const at = closing ? closing.index : frontmatter[0].length;
+      next = `${frontmatter[0].slice(0, at)}\nnd-source-id: ${sourceId}\n---\n${text.slice(frontmatter[0].length)}`;
+    } else {
+      next = `---\nnd-source-id: ${sourceId}\n---\n\n${text}`;
+    }
+    await app.vault.modify(file, next);
+    entry.sourceId = sourceId;
+    return sourceId;
+  } catch (error) {
+    console.warn("[note-definitions] source id write failed", error);
+    return "";
+  }
+}
+
+async function __ndw_findMirrorShard(app, word) {
+  const target = __ndw_normNoteWord(word);
+  if (!target) return null;
+  const root = String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").replace(/\/+$/u, "");
+  const idx = window.__ndwSharedTermIndex;
+  if (idx?.db) {
+    try {
+      const rows = await idx.query({ q: word, limit: 30 });
+      const hit = rows.find((row) => __ndw_normNoteWord(row.word) === target && String(row.filePath || "").startsWith(`${root}/shards/`));
+      if (hit) return { path: hit.filePath, word: hit.word };
+    } catch {}
+  }
+  return null;
+}
+
+async function __ndw_mirrorNoteTerm(app, entry, previousWord = "") {
+  const sharded = window.NoteDefinition?.shardedDefinitions;
+  if (!sharded || !entry?.word || !String(entry.definition || "").trim()) return false;
+  const candidate = {
+    word: String(entry.word).trim(),
+    aliases: Array.isArray(entry.aliases) ? entry.aliases : [],
+    definition: String(entry.definition || ""),
+    sourcePath: String(entry.notePath || entry.filePath || "")
+  };
+  try {
+    if (previousWord && __ndw_normNoteWord(previousWord) !== __ndw_normNoteWord(candidate.word)) {
+      const old = await __ndw_findMirrorShard(app, previousWord);
+      if (old) {
+        await sharded.rename({ path: old.path, word: old.word }, candidate);
+        return true;
+      }
+    }
+    const existing = await __ndw_findMirrorShard(app, candidate.word);
+    if (existing) await sharded.update({ path: existing.path, word: existing.word }, candidate);
+    else await sharded.add(candidate);
+    return true;
+  } catch (error) {
+    console.warn("[note-definitions] mirror term failed", error);
+    return false;
+  }
+}
+
+async function __ndw_mirrorAllNoteTerms(app) {
+  const terms = Array.isArray(window.NoteDefinition?.settings?.noteTerms) ? window.NoteDefinition.settings.noteTerms : [];
+  let done = 0;
+  for (const entry of terms) {
+    if (!entry?.word || !String(entry.definition || "").trim()) continue;
+    if (await __ndw_mirrorNoteTerm(app, entry)) done += 1;
+  }
+  new __ndw_obsidian.Notice(`已镜像 ${done} 条正文词条到哈希分片；索引正在刷新。`, 6000);
+}
+
 async function __ndw_registerNoteTerm(app, editor, view) {
   const selection = __ndw_splitWrappingMarkers(editor?.getSelection?.() || "");
   const parsedTerm = __ndw_parseTermDisplay(selection.word);
@@ -24528,6 +24616,7 @@ async function __ndw_registerNoteTerm(app, editor, view) {
     definition,
     display: displayWord
   });
+  void __ndw_ensureNoteSourceId(app, file, entry).then(() => __ndw_mirrorNoteTerm(app, entry));
   new __ndw_obsidian.Notice(`已注册笔记词条：${selected}${definition ? "" : "（未找到连续定义段落）"}`, 5000);
 }
 
@@ -25242,6 +25331,11 @@ async function __ndw_openDictionaryProtocol(app, params) {
       id: "concept-cards",
       name: "概念卡片（排序、筛选、星标）",
       callback: () => void __ndw_openConceptCardsView(this.app)
+    });
+    this.addCommand({
+      id: "mirror-note-terms-to-shards",
+      name: "同步正文词条到哈希分片",
+      callback: () => void __ndw_mirrorAllNoteTerms(this.app)
     });
     this.addCommand({
       id: "core-promote-5000",
