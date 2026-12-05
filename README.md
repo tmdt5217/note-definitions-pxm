@@ -1,4 +1,3 @@
-# Note-Definitions_PXM 0.43.78
+# Note-Definitions_PXM 0.43.79
 
-- 移除“注册ND词条”功能。
-- 从正文涂抹创建词条时，默认勾选插入引文，引文来源为当前笔记的 [[双链]]。
+- 正文涂抹创建词条时，来源引文使用 basename 双链，库内/库外切换时和普通笔记链接一样由 external-vault 改写。

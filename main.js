@@ -22353,10 +22353,9 @@ function __ndw_smearFromEditor(app, plugin, editor, view) {
   const title = String(frontmatter.title || file.basename || "未命名笔记");
   const author = String(frontmatter.author || "");
   const note = { file, frontmatter };
-  const linkTarget = file.path.replace(/\.md$/iu, "");
   const linkTitle = title.replace(/[|\]]/gu, " ");
-  const linkBase = linkTarget.split("/").pop();
-  const sourceLink = linkBase === linkTitle ? `[[${linkTarget}]]` : `[[${linkTarget}|${linkTitle}]]`;
+  const linkBase = String(file.basename || String(file.path || "").split("/").pop().replace(/\.md$/iu, "")).replace(/[|\]]/gu, " ");
+  const sourceLink = linkBase === linkTitle ? `[[${linkBase}]]` : `[[${linkBase}|${linkTitle}]]`;
   const highlight = {
     text: selected,
     chapter: "笔记选中",
