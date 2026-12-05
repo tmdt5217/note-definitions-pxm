@@ -20084,7 +20084,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     try {
       let page;
       if (this.query.trim()) {
-        const total = await this.termIndex.count();
+        const total = __ndw_visibleTermCount(await this.termIndex.count());
         if (total > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true) {
           if (!this._largeSearchNoticeShown) {
             this._largeSearchNoticeShown = true;
@@ -20133,7 +20133,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       }
       this.alignRowCheckboxes();
       window.requestAnimationFrame(() => this.alignRowCheckboxes());
-      const total = await this.termIndex.count();
+      const total = __ndw_visibleTermCount(await this.termIndex.count());
       this.countEl?.setText(`${total} 条${this._loadedEntries.size ? ` · 已加载 ${this._loadedEntries.size}` : ""}`);
       if (!this._loadedEntries.size) {
         this.sentinelEl.setText("没有匹配的词条");
@@ -21534,7 +21534,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       });
       return;
     }
-    this._cardTotal = await this.termIndex.count();
+    this._cardTotal = __ndw_visibleTermCount(await this.termIndex.count());
     this.entries = [];
     this.show();
     const skipAutoReview = window.__ndwSkipCardsAutoReview === true;
@@ -21612,7 +21612,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       if (this.termIndex) {
         this.termIndex.__ready = null;
         await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
-        this._cardTotal = await this.termIndex.count();
+        this._cardTotal = __ndw_visibleTermCount(await this.termIndex.count());
       }
       this.show();
     }, 350);
@@ -24510,6 +24510,12 @@ async function __ndw_loadMirrorRegistry(app, force = false) {
 function __ndw_isMirrorRow(row) {
   if (!row || !__ndwMirrorKeys) return false;
   return __ndwMirrorKeys.has(__ndw_mirrorKey(row.filePath || row.notePath || "", row.word));
+}
+
+function __ndw_visibleTermCount(rawCount) {
+  const count = Number(rawCount) || 0;
+  if (__ndw_obsidian.Platform.isMobile) return count;
+  return Math.max(0, count - (__ndwMirrorKeys?.size || 0));
 }
 
 function __ndw_filterMirrorRows(rows) {
