@@ -18586,6 +18586,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.restoreTimer = null;
     this.restoringScroll = false;
     this.suppressProgressUntil = 0;
+    this.suppressRemoteScrollSave = false;
+    this.suppressGestureBound = false;
     this.scrollAttached = false;
     this.lastHighlightKey = "";
     this.renderToken = 0;
@@ -18612,6 +18614,14 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.contentEl.addClass("ndw-weread-view");
     await this.load();
     this.startProgressWatcher();
+    if (!this.suppressGestureBound) {
+      this.suppressGestureBound = true;
+      const clearRemoteSuppression = () => { this.suppressRemoteScrollSave = false; };
+      this.contentEl.addEventListener("pointerdown", clearRemoteSuppression, { passive: true });
+      this.contentEl.addEventListener("wheel", clearRemoteSuppression, { passive: true });
+      this.contentEl.addEventListener("touchstart", clearRemoteSuppression, { passive: true });
+      this.contentEl.addEventListener("keydown", clearRemoteSuppression);
+    }
   }
 
   async onClose() {
@@ -18664,11 +18674,11 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   handleScroll() {
-    if (this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
+    if (this.suppressRemoteScrollSave || this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
     if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
     this.scrollTimer = window.setTimeout(() => {
       this.scrollTimer = null;
-      if (this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
+      if (this.suppressRemoteScrollSave || this.restoringScroll || Date.now() < this.suppressProgressUntil || !this.inHighlights || !this.currentNote) return;
       this.updateVisibleAnchor();
       void __ndw_saveBookmark(
         this.app,
@@ -18733,6 +18743,9 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const bookmarkAt = Number(bookmark.updatedAt) || 0;
     if (bookmarkAt <= this.lastRemoteBookmarkAt) return;
     this.lastRemoteBookmarkAt = bookmarkAt;
+    this.suppressRemoteScrollSave = true;
+    if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
+    this.scrollTimer = null;
     this.lastHighlightKey = bookmark.lastHighlightKey || this.lastHighlightKey;
     const row = this.highlightRows?.find((item) => item.key === bookmark.lastHighlightKey);
     this.restoringScroll = true;
@@ -19054,6 +19067,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const renderToken = ++this.renderToken;
     this.inHighlights = true;
     this.restoringScroll = true;
+    this.suppressRemoteScrollSave = true;
     this.lastHighlightKey = restoreKey || "";
     if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
     this.scrollTimer = null;
