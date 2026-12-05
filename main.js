@@ -18735,9 +18735,15 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.lastHighlightKey = bookmark.lastHighlightKey || this.lastHighlightKey;
     const row = this.highlightRows?.find((item) => item.key === bookmark.lastHighlightKey);
     this.restoringScroll = true;
-    if (row) row.row.scrollIntoView({ block: "center" });
-    const top = Number(bookmark.lastScrollTop) || 0;
-    if (top > 0) this.contentEl.scrollTop = top;
+    if (row) {
+      const actions = this.contentEl.querySelector(".ndw-weread-top-actions");
+      const barBottom = actions?.getBoundingClientRect().bottom || this.contentEl.getBoundingClientRect().top;
+      const delta = row.row.getBoundingClientRect().top - barBottom - 24;
+      this.contentEl.scrollTop += delta;
+    } else {
+      const top = Number(bookmark.lastScrollTop) || 0;
+      if (top > 0) this.contentEl.scrollTop = top;
+    }
     window.setTimeout(() => {
       this.restoringScroll = false;
     }, 450);
@@ -19162,8 +19168,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       });
     }
     const sameNote = this.progress?.lastNotePath === note.file.path;
-    const savedTop = focusKey ? 0 : (Number(restoreScrollTop) || (sameNote ? Number(this.progress?.lastScrollTop) || 0 : 0));
     const last = this.highlightRows.find((item) => item.key === restoreKey);
+    const savedTop = focusKey || last ? 0 : (Number(restoreScrollTop) || (sameNote ? Number(this.progress?.lastScrollTop) || 0 : 0));
     const applyScroll = (attempt = 0) => {
       if (!this.inHighlights) {
         this.restoringScroll = false;
