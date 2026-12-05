@@ -6076,6 +6076,24 @@ ${issues.join("\n")}`);
       const { word, startPos } = trigger;
       showAutocomplete(editor, word, startPos);
     }
+    function __ndw_recordRecentDefinitionVisit(app, key, word, meta = {}) {
+      if (!app || !key) return;
+      try {
+        const storageKey = encyclopediaRecentKey(app);
+        let list = [];
+        try {
+          const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {}
+        list = list.filter((item) => item?.key !== key);
+        list.unshift({ ...meta, key, word: String(word || ""), at: Date.now() });
+        if (list.length > 100) list.length = 100;
+        localStorage.setItem(storageKey, JSON.stringify(list));
+      } catch {}
+      try { app.workspace.trigger("note-definitions-recent-visits-changed"); } catch {}
+      void __ndw_recordSyncedVisit(app, key, word, meta);
+    }
+
     var EncyclopediaView = class extends import_obsidian112.ItemView {
       constructor(leaf) {
         super(leaf);
@@ -6188,13 +6206,7 @@ ${issues.join("\n")}`);
         }
       }
       _addRecentDef(def) {
-        this._recentDefs = this._loadRecentDefs();
-        this._recentDefs = this._recentDefs.filter((d) => d.__readingKnowledge || d.key !== def.key);
-        this._recentDefs.unshift({ key: def.key, word: def.word, at: Date.now() });
-        if (this._recentDefs.length > 100)
-          this._recentDefs.length = 100;
-        this._saveRecentDefs();
-        void __ndw_recordSyncedVisit(this.app, def.key, def.word);
+        __ndw_recordRecentDefinitionVisit(this.app, def.key, def.word);
       }
       async _mergeSyncedRecentDefs(force = false) {
         const remote = await __ndw_readSyncedVisits(this.app, force);
@@ -6243,7 +6255,22 @@ ${issues.join("\n")}`);
             if (results.length >= count)
               break;
           } else if (item.word) {
-            results.push({ label: item.word, def: { key: item.key, word: item.word, linkText: item.word } });
+            const def = item.source === "note" && item.notePath
+              ? {
+                key: item.key,
+                word: item.word,
+                displayWord: item.display || item.word,
+                source: "note",
+                notePath: item.notePath,
+                filePath: item.notePath,
+                line: item.line,
+                column: item.column,
+                heading: item.heading,
+                definition: item.definition,
+                linkText: `${item.notePath}#${item.heading || ""}`
+              }
+              : { key: item.key, word: item.word, linkText: item.word };
+            results.push({ label: item.word, def });
             if (results.length >= count)
               break;
           }
@@ -20657,11 +20684,11 @@ function __ndw_writeRecentsSoon(app) {
   }, 300);
 }
 
-async function __ndw_recordSyncedVisit(app, key, word) {
+async function __ndw_recordSyncedVisit(app, key, word, meta = {}) {
   if (!app || !key) return;
   const data = await __ndw_readRecents(app);
   const now = Date.now();
-  data.visits = [{ key, word: String(word || ""), at: now }, ...data.visits.filter((item) => item?.key !== key)]
+  data.visits = [{ ...meta, key, word: String(word || ""), at: now }, ...data.visits.filter((item) => item?.key !== key)]
     .filter((item) => item?.key && Number(item.at) > 0)
     .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
     .slice(0, 100);
@@ -24491,6 +24518,16 @@ async function __ndw_registerNoteTerm(app, editor, view) {
   } else if (idx) {
     idx.__ready = null;
   }
+  const recentKey = `note:${file.path}:${termLine}:${__ndw_norm(selected)}`;
+  __ndw_recordRecentDefinitionVisit(app, recentKey, selected, {
+    source: "note",
+    notePath: file.path,
+    line: termLine,
+    column: from.ch,
+    heading,
+    definition,
+    display: displayWord
+  });
   new __ndw_obsidian.Notice(`已注册笔记词条：${selected}${definition ? "" : "（未找到连续定义段落）"}`, 5000);
 }
 
