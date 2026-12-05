@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.67
+# Note-Definitions_PXM 0.43.68
 
-- ChatGPT 修订版：微信读书进度 v2，每设备独立文件，revision/writer 合并，真实滚动手势才写入；高亮按按钮栏下边界精确对齐。
+- iPad 上“概念卡片/微信读书”按钮改为距工作区下边界 18px，与桌面端一致；手机端和桌面端不变。

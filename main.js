@@ -22485,7 +22485,8 @@ function __ndw_dockButtons(host) {
   const paneRect = pane.getBoundingClientRect();
   const origin = __ndw_fixedOrigin(entry);
   const margin = 18;
-  const bottomMargin = __ndw_obsidian.Platform.isMobile ? 100 : 18;
+  const isIpad = __ndw_obsidian.Platform.isIpad === true || __ndw_obsidian.Platform.isTablet === true;
+  const bottomMargin = isIpad ? 18 : (__ndw_obsidian.Platform.isMobile ? 100 : 18);
   const gap = 14;
   const entryWidth = entry.offsetWidth || 110;
   const entryHeight = entry.offsetHeight || 36;
@@ -22493,7 +22494,7 @@ function __ndw_dockButtons(host) {
   const cardsWidth = cards?.offsetWidth || 110;
   const totalWidth = (cards ? cardsWidth + gap : 0) + (allTerms ? allWidth + gap : 0) + entryWidth;
   let left = paneRect.left + Math.max(margin, (paneRect.width - totalWidth) / 2);
-  const bottomEdge = __ndw_obsidian.Platform.isMobile ? window.innerHeight : paneRect.bottom;
+  const bottomEdge = isIpad ? paneRect.bottom : (__ndw_obsidian.Platform.isMobile ? window.innerHeight : paneRect.bottom);
   const top = bottomEdge - entryHeight - bottomMargin;
   const place = (button, left) => {
     button.style.setProperty("position", "fixed", "important");
