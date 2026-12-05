@@ -4230,3 +4230,66 @@ body.is-mobile .ndw-all-terms-list {
     margin-top: 4px;
   }
 }
+
+/* ===== 词条弹窗紧凑排版：减少文字周围空白（桌面悬停弹窗 / 手机·平板定义弹窗） ===== */
+.definition-popover {
+  padding: 8px 10px 8px !important;
+}
+.definition-popover > h2 {
+  margin: 0 0 2px !important;
+  padding-right: 42px;
+  line-height: 1.25;
+}
+.definition-popover > .note-definitions-pxm-alias {
+  display: block;
+  margin: 0 0 2px;
+  line-height: 1.35;
+}
+.definition-popover > [ctx="def-popup"] > :first-child {
+  margin-top: 0 !important;
+}
+.definition-popover > [ctx="def-popup"] > :last-child {
+  margin-bottom: 0 !important;
+}
+.definition-popover > [ctx="def-popup"] p {
+  margin: 0.3em 0;
+}
+.definition-popover > [ctx="def-popup"] ul,
+.definition-popover > [ctx="def-popup"] ol {
+  margin: 0.2em 0;
+}
+.definition-popover > [ctx="def-popup"] li {
+  margin: 0;
+}
+.definition-popover > [ctx="def-popup"] li > p {
+  margin: 0.1em 0;
+}
+
+.modal:has(.mobile-def-header) .modal-content,
+.modal:has(.def-modal-content) .modal-content {
+  padding: 6px 12px 8px !important;
+}
+.modal:has(.mobile-def-header) .note-definitions-pxm-alias {
+  display: block;
+  margin: 0 0 2px;
+  line-height: 1.35;
+}
+.modal:has(.def-modal-content) .def-modal-content > :first-child {
+  margin-top: 0 !important;
+}
+.modal:has(.def-modal-content) .def-modal-content > :last-child {
+  margin-bottom: 0 !important;
+}
+.modal:has(.def-modal-content) .def-modal-content p {
+  margin: 0.3em 0;
+}
+.modal:has(.def-modal-content) .def-modal-content ul,
+.modal:has(.def-modal-content) .def-modal-content ol {
+  margin: 0.2em 0;
+}
+.modal:has(.def-modal-content) .def-modal-content li {
+  margin: 0;
+}
+.modal:has(.def-modal-content) .def-modal-content li > p {
+  margin: 0.1em 0;
+}
