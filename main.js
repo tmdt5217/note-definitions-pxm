@@ -2664,6 +2664,62 @@ var require_pxm_main = __commonJS({
         });
       });
     }
+    function openDefinitionEditorInPane(app, host, def) {
+      const Editor = globalThis.__ndwAddDefinitionModal;
+      if (typeof Editor !== "function" || !host) {
+        return false;
+      }
+      document.querySelectorAll(".nd-pane-editor-overlay").forEach((node) => node.remove());
+      const overlay = host.createDiv({ cls: "nd-pane-editor-overlay" });
+      overlay.style.cssText = "position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(0,0,0,0.18);";
+      const panel = overlay.createDiv({ cls: "nd-pane-editor-panel" });
+      panel.style.cssText = "width:min(560px,100%);max-height:100%;overflow-y:auto;box-sizing:border-box;padding:10px 14px 12px;background:var(--background-primary);border:1px solid var(--background-modifier-border);border-radius:var(--radius-m);box-shadow:var(--shadow-l);";
+      let closed = false;
+      let editor = null;
+      function removeOverlay() {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        document.removeEventListener("keydown", onKey, true);
+        overlay.remove();
+        try {
+          if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
+        } catch {}
+      }
+      function dismiss() {
+        if (closed) {
+          return;
+        }
+        try {
+          if (editor && typeof editor.destroy === "function") editor.destroy();
+        } catch {}
+        removeOverlay();
+      }
+      function onKey(event) {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
+      document.addEventListener("keydown", onKey, true);
+      editor = new Editor(app, panel, removeOverlay, null, def);
+      void editor.open(def.word);
+      window.requestAnimationFrame(() => {
+        if (!overlay.isConnected) return;
+        const hostRect = host.getBoundingClientRect();
+        const overlayRect = overlay.getBoundingClientRect();
+        if (Math.abs(overlayRect.left - hostRect.left) > 2 || Math.abs(overlayRect.top - hostRect.top) > 2) {
+          overlay.style.left = `${hostRect.left}px`;
+          overlay.style.top = `${hostRect.top}px`;
+          overlay.style.width = `${hostRect.width}px`;
+          overlay.style.height = `${hostRect.height}px`;
+          overlay.style.right = "auto";
+          overlay.style.bottom = "auto";
+        }
+      });
+      return true;
+    }
     var DefinitionPopover = class extends import_obsidian42.Component {
       constructor(plugin) {
         super();
@@ -2755,13 +2811,14 @@ var require_pxm_main = __commonJS({
             return;
           }
           this.unmount();
+          const paneLeaf = this.app.workspace.getMostRecentLeaf ? this.app.workspace.getMostRecentLeaf() : this.app.workspace.activeLeaf;
+          const paneHost = paneLeaf && paneLeaf.containerEl;
+          if (paneHost && openDefinitionEditorInPane(this.app, paneHost, def)) {
+            return;
+          }
           const EditEditor = globalThis.__ndwAddDefinitionModal;
           if (typeof EditEditor === "function") {
-            const editor = new EditEditor(this.app, null, () => {
-              try {
-                if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
-              } catch {}
-            }, null, def);
+            const editor = new EditEditor(this.app, null, () => {}, null, def);
             void editor.open(def.word);
             return;
           }
