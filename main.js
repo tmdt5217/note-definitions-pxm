@@ -2671,7 +2671,12 @@ var require_pxm_main = __commonJS({
       }
       document.querySelectorAll(".nd-pane-editor-overlay").forEach((node) => node.remove());
       const overlay = host.createDiv({ cls: "nd-pane-editor-overlay" });
-      overlay.style.cssText = "position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(0,0,0,0.18);";
+      overlay.style.cssText = "position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;";
+      overlay.addEventListener("mousedown", (event) => {
+        if (event.target === overlay) {
+          dismiss();
+        }
+      }, true);
       const panel = overlay.createDiv({ cls: "nd-pane-editor-panel" });
       panel.style.cssText = "width:min(560px,100%);max-height:100%;overflow-y:auto;box-sizing:border-box;padding:10px 14px 12px;background:var(--background-primary);border:1px solid var(--background-modifier-border);border-radius:var(--radius-m);box-shadow:var(--shadow-l);";
       let closed = false;
