@@ -4156,3 +4156,8 @@ body.is-mobile .ndw-all-terms-list {
     right: 9px !important;
   }
 }
+
+/* Keep WeRead highlight rows measurable; content-visibility placeholders shift remote sync targets */
+.ndw-highlight-row {
+  content-visibility: visible !important;
+}
