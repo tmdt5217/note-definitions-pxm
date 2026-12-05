@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.83
+# Note-Definitions_PXM 0.43.84
 
-- 修复概念卡片进入 Edit Definition 时只有 filePath 没有 file 对象，导致保存无效；编辑器现在会按 filePath 解析实际文件。
+- 词条悬停弹窗右上角的按钮由「跳转到哈希分片」改为「编辑词条」：图标换成铅笔，点击后打开与百科「编辑词条」按钮相同的编辑器；指向同名笔记的词典弹窗保持原有的跳转行为不变。

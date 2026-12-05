@@ -2748,8 +2748,24 @@ var require_pxm_main = __commonJS({
             style: `visibility:hidden;${popoverSettings.backgroundColour ? `background-color: ${popoverSettings.backgroundColour};` : ""}`
           }
         });
-        new import_obsidian42.ButtonComponent(el).setIcon("arrow-left-from-line").setTooltip("Go to definition").setClass("popover-go-to-def-button").onClick(() => {
-          this.app.workspace.openLinkText(def.linkText, "");
+        const isNoteEntry = def.__ndwNoteEntry === true;
+        new import_obsidian42.ButtonComponent(el).setIcon(isNoteEntry ? "arrow-left-from-line" : "pencil").setTooltip(isNoteEntry ? "Go to definition" : "\u7F16\u8F91\u8BCD\u6761").setClass("popover-go-to-def-button").onClick(() => {
+          if (isNoteEntry) {
+            this.app.workspace.openLinkText(def.linkText, "");
+            return;
+          }
+          this.unmount();
+          const EditEditor = globalThis.__ndwAddDefinitionModal;
+          if (typeof EditEditor === "function") {
+            const editor = new EditEditor(this.app, null, () => {
+              try {
+                if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
+              } catch {}
+            }, null, def);
+            void editor.open(def.word);
+            return;
+          }
+          new EditDefinitionModal(this.app).open(def);
         });
         el.createEl("h2", { text: def.word });
         if (def.aliases.length > 0 && popoverSettings.displayAliases) {
@@ -24695,6 +24711,7 @@ function __ndw_showDictionaryPopover(app, entry, anchorElement) {
         aliases: entry.aliases || [],
         definition: entry.definition || "",
         file,
+        __ndwNoteEntry: entry.source === "note",
         linkText: entry.source === "note" && entry.heading ? `${entry.filePath}#${entry.heading}` : entry.filePath || entry.word
       }, anchorElement.getBoundingClientRect(), document, null);
       const popoverEl = document.querySelector(".definition-popover");
