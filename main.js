@@ -18588,6 +18588,10 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.scrollAttached = false;
     this.lastHighlightKey = "";
     this.renderToken = 0;
+    this.progressModifyRef = null;
+    this.progressPollTimer = null;
+    this.lastProgressAt = 0;
+    this.lastRemoteBookmarkAt = 0;
     this.handleScroll = this.handleScroll.bind(this);
   }
 
@@ -18606,10 +18610,25 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   async onOpen() {
     this.contentEl.addClass("ndw-weread-view");
     await this.load();
+    this.startProgressWatcher();
   }
 
   async onClose() {
     this.detachScroll();
+    if (this.inHighlights && this.currentNote) {
+      void __ndw_saveBookmark(
+        this.app,
+        this.currentNote.file.path,
+        this.lastHighlightKey || "",
+        Math.round(this.contentEl.scrollTop)
+      );
+    }
+    if (this.progressModifyRef) {
+      this.app.vault.offref(this.progressModifyRef);
+      this.progressModifyRef = null;
+    }
+    if (this.progressPollTimer) window.clearInterval(this.progressPollTimer);
+    this.progressPollTimer = null;
     if (this.scrollTimer) window.clearTimeout(this.scrollTimer);
     this.scrollTimer = null;
     if (this.restoreTimer) window.clearTimeout(this.restoreTimer);
@@ -18679,6 +18698,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
 
   async load() {
     this.progress = await __ndw_loadProgress(this.app);
+    this.lastProgressAt = Number(this.progress?.updatedAt) || 0;
+    this.lastRemoteBookmarkAt = 0;
     this.notes = __ndw_scanNotes(this.app);
     const lastPath = this.progress?.lastNotePath;
     const note = this.notes.find((item) => item.file.path === lastPath);
@@ -18687,6 +18708,39 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     } else {
       this.showNotes();
     }
+  }
+
+  startProgressWatcher() {
+    if (this.progressModifyRef) return;
+    this.progressModifyRef = this.app.vault.on("modify", (file) => {
+      if (file?.path === __NDW_PROGRESS_PATH) void this.syncProgressFromDisk();
+    });
+    this.progressPollTimer = window.setInterval(() => void this.syncProgressFromDisk(), 2000);
+    void this.syncProgressFromDisk();
+  }
+
+  async syncProgressFromDisk() {
+    const next = await __ndw_loadProgress(this.app);
+    const updatedAt = Number(next?.updatedAt) || 0;
+    if (!next || updatedAt <= this.lastProgressAt) return;
+    this.lastProgressAt = updatedAt;
+    if (next.deviceId === __ndw_deviceId()) return;
+    this.progress = next;
+    if (!this.inHighlights || !this.currentNote) return;
+    const bookmark = __ndw_bookmarkFor(next, this.currentNote.file.path);
+    if (!bookmark) return;
+    const bookmarkAt = Number(bookmark.updatedAt) || 0;
+    if (bookmarkAt <= this.lastRemoteBookmarkAt) return;
+    this.lastRemoteBookmarkAt = bookmarkAt;
+    this.lastHighlightKey = bookmark.lastHighlightKey || this.lastHighlightKey;
+    const row = this.highlightRows?.find((item) => item.key === bookmark.lastHighlightKey);
+    this.restoringScroll = true;
+    if (row) row.row.scrollIntoView({ block: "center" });
+    const top = Number(bookmark.lastScrollTop) || 0;
+    if (top > 0) this.contentEl.scrollTop = top;
+    window.setTimeout(() => {
+      this.restoringScroll = false;
+    }, 450);
   }
 
   async openNote(note) {
