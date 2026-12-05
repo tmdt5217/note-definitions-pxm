@@ -23163,21 +23163,28 @@ function __ndw_confinePopovers() {
     const bounds = pane.getBoundingClientRect();
     if (bounds.width < 120 || bounds.height < 120) return;
     let bottomLimit = bounds.bottom;
+    let topLimit = bounds.top;
     const phone = __ndw_obsidian.Platform?.isMobile && !__ndw_isTabletLike();
     if (phone) {
       const vv = window.visualViewport;
       const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
       const keyboardInset = Math.max(0, window.innerHeight - visibleBottom);
       bottomLimit = Math.min(bottomLimit, window.innerHeight - keyboardInset);
-      const toolbar = document.querySelector(".mobile-toolbar, .mobile-toolbar-options-container, .mobile-toolbar-options-list");
-      const toolbarRect = toolbar?.getBoundingClientRect?.();
-      const toolbarTop = toolbarRect && toolbarRect.height > 0 ? toolbarRect.top : 0;
-      if (toolbarTop > 0 && (keyboardInset > 80 || toolbarTop < window.innerHeight - 140)) {
-        bottomLimit = Math.min(bottomLimit, toolbarTop - gap);
-      } else if (keyboardInset > 80) {
-        bottomLimit = Math.min(bottomLimit, window.innerHeight - keyboardInset - 56);
+      const chromeSelector = ".view-header, .mobile-navbar, .mobile-toolbar, .mobile-toolbar-options-container, .mobile-toolbar-options-list";
+      document.querySelectorAll(chromeSelector).forEach((el) => {
+        if (el.closest(".definition-popover")) return;
+        const chromeRect = el.getBoundingClientRect();
+        if (chromeRect.width < 40 || chromeRect.height < 12) return;
+        if (chromeRect.bottom <= window.innerHeight / 2) {
+          topLimit = Math.max(topLimit, chromeRect.bottom + gap);
+        } else if (chromeRect.top >= window.innerHeight / 2) {
+          bottomLimit = Math.min(bottomLimit, chromeRect.top - gap);
+        }
+      });
+      topLimit = Math.max(topLimit, (vv?.offsetTop || 0) + 52);
+      if (bottomLimit < topLimit + 120) {
+        bottomLimit = Math.min(bounds.bottom, window.innerHeight - keyboardInset);
       }
-      if (bottomLimit < bounds.top + 120) bottomLimit = bounds.bottom;
     }
     let rect = popover.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -23192,7 +23199,7 @@ function __ndw_confinePopovers() {
       popover.style.setProperty("overflow", "auto", "important");
       const anchorRect = anchor.getBoundingClientRect();
       let rect2 = popover.getBoundingClientRect();
-      const safeTop = Math.max(bounds.top + gap, (window.visualViewport?.offsetTop || 0) + 52);
+      const safeTop = Math.max(bounds.top + gap, topLimit);
       let top = anchorRect.bottom + gap;
       if (top + rect2.height > bottomLimit) top = anchorRect.top - gap - rect2.height;
       top = Math.min(Math.max(top, safeTop), Math.max(safeTop, bottomLimit - gap - rect2.height));
