@@ -18658,9 +18658,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     if (!this.suppressGestureBound) {
       this.suppressGestureBound = true;
       const clearRemoteSuppression = () => { this.suppressRemoteScrollSave = false; };
-      this.contentEl.addEventListener("pointerdown", clearRemoteSuppression, { passive: true });
       this.contentEl.addEventListener("wheel", clearRemoteSuppression, { passive: true });
-      this.contentEl.addEventListener("touchstart", clearRemoteSuppression, { passive: true });
+      this.contentEl.addEventListener("touchmove", clearRemoteSuppression, { passive: true });
       this.contentEl.addEventListener("keydown", clearRemoteSuppression);
     }
   }
