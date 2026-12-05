@@ -1,3 +1,3 @@
-# Note-Definitions_PXM 0.43.82
+# Note-Definitions_PXM 0.43.83
 
-- 桌面端 Edit Definition 弹窗左右内边距从 16px 缩到 4px，输入框横向填满弹窗；手机端保持 10px。
+- 修复概念卡片进入 Edit Definition 时只有 filePath 没有 file 对象，导致保存无效；编辑器现在会按 filePath 解析实际文件。

@@ -3932,7 +3932,14 @@ var require_pxm_main = __commonJS({
         this.app = app;
         this.cleanups = [];
         this.initialActiveFile = activeFile;
-        this.editDef = editDef || null;
+        if (editDef) {
+          const resolvedFile = editDef.file?.path
+            ? editDef.file
+            : app.vault.getAbstractFileByPath(editDef.filePath || editDef.file || "");
+          this.editDef = { ...editDef, file: resolvedFile || editDef.file || null };
+        } else {
+          this.editDef = null;
+        }
         if (mountEl) {
           this.modal = {
             contentEl: mountEl,
