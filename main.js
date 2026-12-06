@@ -6303,7 +6303,9 @@ ${issues.join("\n")}`);
         if (changed) this._saveRecentDefs();
         const remoteKeys = new Set(remote.map((item) => item.key));
         for (const item of this._recentDefs) {
-          if (!remoteKeys.has(item.key)) void __ndw_recordSyncedVisit(this.app, item.key, item.word);
+          if (remoteKeys.has(item.key)) continue;
+          if ((Number(removals[item.key]) || 0) >= (Number(item.at) || 0)) continue;
+          void __ndw_recordSyncedVisit(this.app, item.key, item.word);
         }
         if (!changed) return;
         const wrap = this.contentEl.querySelector(".nd-ency-results-wrap");
@@ -16993,12 +16995,30 @@ function __ndw_removeRecentWord(app, word) {
   }
 }
 
+async function __ndw_currentDefinitionWords(app) {
+  const folder = String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, "");
+  const words = /* @__PURE__ */ new Set();
+  const files = app.vault.getMarkdownFiles().filter((file) => !folder || file.path === folder || file.path.startsWith(`${folder}/`));
+  for (const file of files) {
+    let content = "";
+    try {
+      content = await app.vault.adapter.read(file.path);
+    } catch {
+      continue;
+    }
+    for (const term of __ndw_parseShardTerms(content)) {
+      const normalized = __ndw_norm(term.word);
+      if (normalized) words.add(normalized);
+    }
+  }
+  return words;
+}
+
 async function __ndw_pruneRecentWords(app) {
   const nd = window.NoteDefinition;
   if (!nd) return;
-  const entries = await __ndw_collectTermEntries(app);
-  if (!entries.length) return;
-  const valid = new Set(entries.map((entry) => __ndw_norm(entry.word)));
+  const valid = await __ndw_currentDefinitionWords(app);
+  if (!valid.size) return;
   const droppedStageKeys = /* @__PURE__ */ new Set();
   for (const key of __ndw_recentKeys()) {
     try {
