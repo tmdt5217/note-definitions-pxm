@@ -407,18 +407,14 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 	overflow: visible !important;
 }
 
-/* ── 弹窗内表格边框修复 ── */
-/* JS 使用 background+border-spacing 方案，本 CSS 辅助确保间距和宽度 */
-.definition-popover table {
-	border-collapse: separate !important;
-	border-spacing: 1px !important;
+/* Keep table spacing in the definition popovers. */
+[ctx="def-popup"] table {
 	width: 100% !important;
 }
 
-/* 电脑端：单元格背景改为白色，覆盖主题的灰色斑马纹 */
-.definition-popover table th,
-.definition-popover table td {
+[ctx="def-popup"] table :is(th, td) {
 	background-color: white !important;
+	padding: 5px 8px !important;
 }
 
 /* 公式顶部遮挡：弹窗本身加顶部 padding + 恢复 overflow */
@@ -1213,20 +1209,6 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 	color: var(--interactive-accent);
 }
 
-/* 百科内表格边框修复（与 DefinitionPopover 一致） */
-.nd-ency-def-container table {
-	border-collapse: separate !important;
-	border-spacing: 1px !important;
-	width: 100% !important;
-}
-
-.nd-ency-def-container table th,
-.nd-ency-def-container table td {
-	background-color: white !important;
-	border: none !important;
-	padding: 5px 8px !important;
-}
-
 .nd-ency-def-container tbody tr:nth-child(even) td {
 	background-color: white !important;
 }
@@ -1287,14 +1269,94 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 	position: relative;
 }
 
-.nd-related-terms-field > .edit-modal-aliases {
-	width: 100%;
+.nd-related-terms-input {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	max-height: 8em;
+	overflow-y: auto;
+	padding: 3px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: #fff;
+}
+
+.nd-related-terms-input:focus-within {
+	border-color: var(--interactive-accent);
+}
+
+.nd-definition-form .nd-related-terms-input input[type="text"] {
+	flex: 1 1 160px;
+	width: auto;
+	min-width: 0;
+	margin: 0;
+	padding-inline: 0;
+	border: 0 !important;
+}
+
+.nd-related-terms-items {
+	display: contents;
+}
+
+.nd-related-term-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 100%;
+	padding-inline: 6px 2px;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+}
+
+.nd-related-term-chip button.nd-related-term-chip-link,
+.nd-related-term-chip button.nd-related-term-chip-remove {
+	min-width: 0;
+	height: auto;
+	padding: 2px;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.nd-related-term-chip button.nd-related-term-chip-link,
+.nd-related-term-chip-label {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nd-related-term-chip button.nd-related-term-chip-link {
+	color: var(--link-color);
+}
+
+.nd-related-term-chip button.nd-related-term-chip-link:hover {
+	text-decoration: underline;
+}
+
+.nd-related-term-chip button.nd-related-term-chip-remove {
+	flex: none;
+	color: var(--text-muted);
+}
+
+.nd-related-term-chip-remove svg {
+	width: 14px;
+	height: 14px;
+}
+
+a.nd-rendered-external-note-link,
+a.nd-rendered-external-note-link:hover {
+	color: rgb(188, 43, 22) !important;
+	text-decoration: none !important;
 }
 
 .nd-related-terms-suggestions {
 	display: none;
 	position: absolute;
-	top: calc(100% + 4px);
+	bottom: calc(100% + 4px);
 	left: 0;
 	right: 0;
 	z-index: var(--layer-popover, 30);
@@ -1311,21 +1373,44 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 	display: block;
 }
 
-.nd-related-terms-suggestion {
-	display: block;
+.nd-related-terms-suggestions button.nd-related-terms-suggestion {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	justify-items: stretch;
+	gap: 2px;
 	width: 100%;
+	height: auto;
+	min-height: var(--input-height, 32px);
+	box-sizing: border-box;
 	padding: 7px 10px;
 	border: 0;
 	border-radius: var(--radius-s);
 	background: transparent;
+	box-shadow: none;
 	color: var(--text-normal);
 	text-align: left;
+	line-height: 1.3;
 	cursor: pointer;
 }
 
-.nd-related-terms-suggestion:hover,
-.nd-related-terms-suggestion.is-selected {
+.nd-related-terms-suggestions button.nd-related-terms-suggestion:hover,
+.nd-related-terms-suggestions button.nd-related-terms-suggestion.is-selected {
 	background: var(--background-modifier-hover);
+}
+
+.nd-related-terms-suggestion-heading {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.nd-related-terms-suggestion-name,
+.nd-related-terms-suggestion-detail {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .nd-related-terms-suggestion-target {
@@ -1333,7 +1418,7 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 }
 
 .nd-related-terms-suggestion-source {
-	margin-inline-start: auto;
+	flex: none;
 	padding: 1px 6px;
 	border-radius: 999px;
 	background: var(--background-secondary-alt);
@@ -1342,9 +1427,13 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 	white-space: nowrap;
 }
 
-.nd-related-terms-suggestion-source.is-note,
-.nd-related-terms-suggestion-source.is-both {
+.nd-related-terms-suggestion-source.is-note {
 	color: var(--text-accent);
+}
+
+.nd-related-terms-suggestion-detail {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
 }
 
 .nd-related-term-note-link {
@@ -2303,6 +2392,7 @@ body:has(.modal-container) .ndw-ency-all-terms {
 }
 .ndw-cards-exit:hover { background: var(--background-modifier-hover); }
 
+
 .ndw-tab-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .ndw-tab-head .ndw-cards-title { min-width: 0; }
 
@@ -2978,6 +3068,7 @@ body:has(.modal-container) .ndw-ency-all-terms {
   backdrop-filter: none !important;
 }
 .modal-container.ndw-pane-container .modal-bg { display: none !important; }
+.modal-container.ndw-tab-modal-hidden { display: none !important; }
 .modal.ndw-pane-modal {
   position: fixed !important;
   z-index: 2 !important;
@@ -4383,4 +4474,14 @@ body.is-mobile .ndw-all-terms-list {
 .nd-definition-markdown-editor table .table-cell-wrapper:focus,
 .nd-definition-markdown-editor table .table-cell-wrapper:focus-within {
   background-color: transparent !important;
+}
+
+/* Markdown tables in reading, live preview, and ND's rendered cards and dialogs. */
+:is(.markdown-rendered, .markdown-preview-view, .cm-table-widget, .nd-definition-markdown-editor, [ctx="def-popup"], .ndw-rendered-markdown, .ndw-conflict-def) table {
+  border-collapse: collapse !important;
+  border-spacing: 0 !important;
+}
+
+:is(.markdown-rendered, .markdown-preview-view, .cm-table-widget, .nd-definition-markdown-editor, [ctx="def-popup"], .ndw-rendered-markdown, .ndw-conflict-def) table > :is(thead, tbody, tfoot) > tr > :is(th, td) {
+  border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border)) !important;
 }
