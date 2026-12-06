@@ -6283,9 +6283,11 @@ ${issues.join("\n")}`);
       }
       async _mergeSyncedRecentDefs(force = false) {
         const remote = await __ndw_readSyncedVisits(this.app, force);
+        const removals = await __ndw_readSyncedRemovals(this.app, force);
         const merged = new Map();
         for (const item of this._loadRecentDefs()) {
           if (!item?.key) continue;
+          if ((Number(removals[item.key]) || 0) >= (Number(item.at) || 0)) continue;
           merged.set(item.key, { ...item, at: Number(item.at) || 0 });
         }
         for (const item of remote) {
@@ -16442,6 +16444,11 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
           );
         const result = await shardedWriter.rename(source, definition);
         await this.persistentIndex.reconcile();
+        try {
+          __ndw_removeRecentWord(this.app, source.word);
+        } catch {
+          // Best effort: a stale recent entry must never break a completed rename.
+        }
         return result;
       },
       update: async (source, definition) => {
@@ -16954,19 +16961,23 @@ function __ndw_recentKeys() {
 function __ndw_removeRecentWord(app, word) {
   const normalized = __ndw_norm(word);
   if (!normalized) return;
+  const removedKeys = /* @__PURE__ */ new Set();
   for (const key of __ndw_recentKeys()) {
     try {
       const parsed = JSON.parse(localStorage.getItem(key) || "[]");
       if (!Array.isArray(parsed)) continue;
       const filtered = parsed.filter((item) => {
         if (!item || item.__readingKnowledge) return true;
-        return __ndw_norm(item.word) !== normalized && __ndw_norm(item.key) !== normalized;
+        if (__ndw_norm(item.word) !== normalized && __ndw_norm(item.key) !== normalized) return true;
+        if (item.key) removedKeys.add(item.key);
+        return false;
       });
       if (filtered.length !== parsed.length) localStorage.setItem(key, JSON.stringify(filtered));
     } catch {
       // Ignore malformed history.
     }
   }
+  for (const removedKey of removedKeys) void __ndw_forgetSyncedVisit(app, removedKey);
   for (const leaf of app.workspace.getLeavesOfType("nd-encyclopedia")) {
     const view = leaf.view;
     if (!Array.isArray(view?._recentDefs)) continue;
@@ -16988,13 +16999,16 @@ async function __ndw_pruneRecentWords(app) {
   const entries = await __ndw_collectTermEntries(app);
   if (!entries.length) return;
   const valid = new Set(entries.map((entry) => __ndw_norm(entry.word)));
+  const droppedStageKeys = /* @__PURE__ */ new Set();
   for (const key of __ndw_recentKeys()) {
     try {
       const parsed = JSON.parse(localStorage.getItem(key) || "[]");
       if (!Array.isArray(parsed)) continue;
       const filtered = parsed.filter((item) => {
         if (!item || item.__readingKnowledge) return true;
-        return item.word ? valid.has(__ndw_norm(item.word)) : true;
+        if (!item.word || valid.has(__ndw_norm(item.word))) return true;
+        if (item.key) droppedStageKeys.add(item.key);
+        return false;
       });
       if (filtered.length !== parsed.length) localStorage.setItem(key, JSON.stringify(filtered));
     } catch {
@@ -17005,13 +17019,18 @@ async function __ndw_pruneRecentWords(app) {
     const view = leaf.view;
     if (Array.isArray(view?._recentDefs)) {
       const before = view._recentDefs.length;
-      view._recentDefs = view._recentDefs.filter((item) => !item?.word || item.__readingKnowledge || valid.has(__ndw_norm(item.word)));
+      view._recentDefs = view._recentDefs.filter((item) => {
+        if (!item?.word || item.__readingKnowledge || valid.has(__ndw_norm(item.word))) return true;
+        if (item.key) droppedStageKeys.add(item.key);
+        return false;
+      });
       if (view._recentDefs.length !== before) {
         view._saveRecentDefs?.();
         if (view._mode === "search") view._goToSearch?.();
       }
     }
   }
+  for (const droppedKey of droppedStageKeys) void __ndw_forgetSyncedVisit(app, droppedKey);
   const creations = Array.isArray(nd.settings?.recentCreatedDefinitions) ? nd.settings.recentCreatedDefinitions : [];
   for (const item of creations) {
     if (!item?.word || valid.has(__ndw_norm(item.word))) continue;
@@ -20765,7 +20784,7 @@ let __ndwRecentsWrite = null;
 
 async function __ndw_readRecentsFile(app) {
   const adapter = app?.vault?.adapter;
-  const empty = { data: { visits: [], creations: [] }, sourcePath: null };
+  const empty = { data: { visits: [], creations: [], removed: {} }, sourcePath: null };
   if (!adapter) return empty;
   try {
     for (const path of [__NDW_RECENTS_PATH, __NDW_RECENTS_JSON_PATH]) {
@@ -20777,7 +20796,8 @@ async function __ndw_readRecentsFile(app) {
       return {
         data: {
           visits: Array.isArray(parsed?.visits) ? parsed.visits : [],
-          creations: Array.isArray(parsed?.creations) ? parsed.creations : []
+          creations: Array.isArray(parsed?.creations) ? parsed.creations : [],
+          removed: parsed?.removed && typeof parsed.removed === "object" ? parsed.removed : {}
         },
         sourcePath: path
       };
@@ -20818,16 +20838,39 @@ async function __ndw_recordSyncedVisit(app, key, word) {
   if (!app || !key) return;
   const data = await __ndw_readRecents(app, true);
   const now = Date.now();
+  if (data.removed && data.removed[key]) delete data.removed[key];
   data.visits = [{ key, word: String(word || ""), at: now }, ...data.visits.filter((item) => item?.key !== key)]
     .filter((item) => item?.key && Number(item.at) > 0)
     .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
     .slice(0, 100);
+  if (data.removed) {
+    const cutoff = now - 7 * 864e5;
+    for (const staleKey of Object.keys(data.removed)) if (!(Number(data.removed[staleKey]) >= cutoff)) delete data.removed[staleKey];
+  }
   __ndw_writeRecentsSoon(app);
+}
+
+async function __ndw_forgetSyncedVisit(app, key) {
+  if (!app || !key) return;
+  const data = await __ndw_readRecents(app, true);
+  const now = Date.now();
+  data.removed = data.removed && typeof data.removed === "object" ? data.removed : {};
+  data.removed[key] = Math.max(Number(data.removed[key]) || 0, now);
+  data.visits = (data.visits || []).filter((item) => item?.key !== key);
+  const cutoff = now - 7 * 864e5;
+  for (const staleKey of Object.keys(data.removed)) if (!(Number(data.removed[staleKey]) >= cutoff)) delete data.removed[staleKey];
+  __ndw_writeRecentsSoon(app);
+}
+
+async function __ndw_readSyncedRemovals(app, force = false) {
+  const data = await __ndw_readRecents(app, force);
+  return data.removed && typeof data.removed === "object" ? data.removed : {};
 }
 
 async function __ndw_readSyncedVisits(app, force = false) {
   const data = await __ndw_readRecents(app, force);
-  return [...data.visits].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+  const removed = data.removed || {};
+  return [...data.visits].filter((item) => !(Number(removed[item.key]) >= (Number(item.at) || 0))).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
 }
 
 async function __ndw_recordSyncedCreation(app, word, at = Date.now()) {
