@@ -4321,3 +4321,10 @@ body.is-mobile .ndw-all-terms-list {
 .nd-definition-markdown-editor .table-wrapper {
   background-color: transparent !important;
 }
+
+/* 定义编辑器：聚焦单元格内部还有一层 .table-cell-wrapper，Baseline 主题给它 focus 时上灰底，这里一并清掉 */
+.nd-definition-markdown-editor table .table-cell-wrapper,
+.nd-definition-markdown-editor table .table-cell-wrapper:focus,
+.nd-definition-markdown-editor table .table-cell-wrapper:focus-within {
+  background-color: transparent !important;
+}
