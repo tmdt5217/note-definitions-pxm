@@ -7431,6 +7431,24 @@ ${issues.join("\n")}`);
           }
         };
         contentEl.addEventListener("click", imgClickHandler, true);
+        // Standalone rendered Markdown needs its own handler for vault links.
+        contentEl.addEventListener("click", (event) => {
+          if (event.defaultPrevented || event.button !== 0)
+            return;
+          const link = event.target?.closest?.("a.internal-link:not(.footnote-link, .footnote-backref)");
+          if (!link || !contentEl.contains(link))
+            return;
+          const linkText = link.getAttribute("data-href") || link.getAttribute("href");
+          if (!linkText)
+            return;
+          const sourcePath = def.file.path;
+          const { path: linkPath } = (0, import_obsidian112.parseLinktext)(linkText);
+          if (!this.app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath))
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          void this.app.workspace.openLinkText(linkText, sourcePath, "tab", { active: true });
+        }, true);
         const definitionDecorationClickHandler = async (e) => {
           var _a2, _b2;
           const target = (_b2 = (_a2 = e.target) == null ? void 0 : _a2.closest) == null ? void 0 : _b2.call(_a2, ".def-decoration, .def-link-decoration");
