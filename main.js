@@ -18927,7 +18927,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     smear.addEventListener("click", () => {
       const highlight = this.highlights[this.index];
       if (!highlight || !this.plugin) return;
-      new __NdwSmearModal(this.plugin, this.note, highlight, () => {}).open();
+      __ndw_openSmear(this.plugin, this.note, highlight);
     });
     const nav = actions.createDiv({ cls: "ndw-wr-card-nav" });
     const prev = nav.createEl("button", { text: "上一条" });
@@ -19905,13 +19905,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       return;
     }
     const highlight = highlights[index];
-    new __NdwSmearModal(this.plugin, note, highlight, (status) => {
+    __ndw_openSmear(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") this.runQueue(note, highlights, index + 1);
-    }).open();
+    });
   }
 
   openSmear(note, highlight) {
-    new __NdwSmearModal(this.plugin, note, highlight, () => {}).open();
+    __ndw_openSmear(this.plugin, note, highlight);
   }
 }
 
@@ -23319,11 +23319,11 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
           this.rememberSelection(note, key);
           this.close();
           window.setTimeout(() => {
-            new __NdwSmearModal(this.plugin, note, highlight, (status) => {
+            __ndw_openSmear(this.plugin, note, highlight, (status) => {
               if (status === "saved" || status === "skipped") {
                 new __NdwWereadModal(this.plugin).open();
               }
-            }).open();
+            });
           }, 80);
         });
       });
@@ -23378,11 +23378,11 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     }
     const highlight = highlights[index];
     this.rememberSelection(note, __ndw_highlightKey(highlight));
-    new __NdwSmearModal(this.plugin, note, highlight, (status) => {
+    __ndw_openSmear(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") {
         this.runQueue(note, highlights, index + 1);
       }
-    }).open();
+    });
   }
 }
 
@@ -23512,6 +23512,10 @@ function __ndw_installMobileToolbarCommand(app, commandId) {
   }
 }
 
+function __ndw_openSmear(plugin, note, highlight, onDone = () => {}) {
+  new __NdwSmearModal(plugin, note, highlight, onDone).open();
+}
+
 function __ndw_smearFromText(app, plugin, text, allowEmpty = false) {
   const content = String(text || "").trim();
   if (!content && !allowEmpty) {
@@ -23528,7 +23532,7 @@ function __ndw_smearFromText(app, plugin, text, allowEmpty = false) {
     source: "",
     blankSource: true
   };
-  new __NdwSmearModal(plugin, note, highlight, () => {}).open();
+  __ndw_openSmear(plugin, note, highlight);
 }
 
 function __ndw_smearFromEditor(app, plugin, editor, view) {
@@ -23545,7 +23549,7 @@ function __ndw_smearFromEditor(app, plugin, editor, view) {
   const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter || {};
   const note = { file, frontmatter };
   const highlight = { text: selected, chapter: "笔记选中", source: __ndw_noteSmearSource(note) };
-  new __NdwSmearModal(plugin, note, highlight, () => {}).open();
+  __ndw_openSmear(plugin, note, highlight);
 }
 
 function __ndw_noteSmearSource({ file, frontmatter }) {
