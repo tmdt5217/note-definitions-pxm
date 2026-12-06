@@ -4302,3 +4302,22 @@ body.is-mobile .ndw-all-terms-list {
 .modal .mobile-def-header {
   padding-right: 48px !important;
 }
+
+/* 定义编辑器（Definition optional / 实时预览）里的表格：去掉主题给表头、单元格加的灰底，保持编辑区白底 */
+.nd-definition-markdown-editor {
+  --table-background: transparent;
+  --table-header-background: transparent;
+  --table-row-alt-background: transparent;
+  --table-row-background-hover: transparent;
+  --table-column-alt-background: transparent;
+}
+.nd-definition-markdown-editor table,
+.nd-definition-markdown-editor table thead,
+.nd-definition-markdown-editor table tbody,
+.nd-definition-markdown-editor table tr,
+.nd-definition-markdown-editor table th,
+.nd-definition-markdown-editor table td,
+.nd-definition-markdown-editor .cm-table-widget,
+.nd-definition-markdown-editor .table-wrapper {
+  background-color: transparent !important;
+}
