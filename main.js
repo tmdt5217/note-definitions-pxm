@@ -6325,9 +6325,9 @@ ${issues.join("\n")}`);
         this._createdDays = (() => {
           try {
             const saved = Number(window.localStorage.getItem("nd-ency-created-days"));
-            return [1, 3, 7].includes(saved) ? saved : 1;
+            return [1, 3, 7].includes(saved) ? saved : 3;
           } catch {
-            return 1;
+            return 3;
           }
         })();
         this._disposeCreatedList = null;
@@ -8239,7 +8239,7 @@ function mountRecentCreationsList(list, history, days, open) {
   const total = read(0, 0).total;
   if (!total) {
     spacer.className = "nd-ency-empty";
-    spacer.textContent = "\u6B64\u65F6\u95F4\u8303\u56F4\u6682\u65E0\u521B\u5EFA\u8BB0\u5F55\uFF08\u4ECE\u672C\u6B21\u66F4\u65B0\u5F00\u59CB\u8BB0\u5F55\uFF09";
+    spacer.textContent = history.emptyText || "此时间范围暂无创建记录";
   }
   const render = () => {
     frame = 0;
@@ -8327,6 +8327,9 @@ function mountRecentCreationsList(list, history, days, open) {
     observer.disconnect();
     list.removeEventListener("scroll", schedule);
     list.removeEventListener("keydown", keydown);
+    spacer.remove();
+    accessibleLabel.remove();
+    list.removeAttribute("aria-activedescendant");
   };
 }
 
@@ -8505,20 +8508,22 @@ var BookSearchController = class {
   mountCreations(list, native, days, open) {
     let disposed = false, unmount;
     const provider = this.provider, revision = this.revision, directory = this.directory(), nativeRead = native.reader(days, __ndw_recentTitle);
+    const mount = (read) => mountRecentCreationsList(list, {
+      reader: () => read,
+      emptyText: !__ndwRecentTitlesComplete ? "正在校验词条和创建记录…" :
+        days < 7 ? "此时间范围暂无创建记录，可扩大时间范围" : "近 7 天暂无创建记录"
+    }, days, open);
+    unmount = mount(nativeRead);
     if (!(provider == null ? void 0 : provider.recentCreations) || !directory)
-      return mountRecentCreationsList(list, { reader: () => nativeRead }, days, open);
-    list.setText("\u52A0\u8F7D\u521B\u5EFA\u8BB0\u5F55\u2026");
+      return unmount;
     void provider.recentCreations(directory, days).then((reader) => {
       if (disposed || this.closed || provider !== this.provider || revision !== this.revision || directory !== this.directory())
         return;
-      list.empty();
-      const read = mergeCreationReaders(nativeRead, reader.read);
-      unmount = mountRecentCreationsList(list, { reader: () => read }, days, open);
+      unmount();
+      unmount = mount(mergeCreationReaders(nativeRead, reader.read));
     }).catch((error) => {
       if (disposed || this.closed || provider !== this.provider || revision !== this.revision)
         return;
-      list.empty();
-      unmount = mountRecentCreationsList(list, { reader: () => nativeRead }, days, open);
       new import_obsidian.Notice("\u4E66\u7C4D\u521B\u5EFA\u8BB0\u5F55\u52A0\u8F7D\u5931\u8D25\uFF1A" + String(error.message || error));
     });
     return () => {
@@ -16357,14 +16362,16 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
         const paths = [file?.path, oldPath].filter(Boolean);
         if (!paths.some((path) => roots.some((root) => isInsideFolder3(path, root) || isInsideFolder3(root, path)))) return;
         __ndwRecentTitlesRevision += 1;
-        __ndwRecentTitles = null;
-        for (const path of paths) __ndwRecentTitleFiles.delete(path);
+        for (const path of __ndwRecentTitleFiles.keys()) {
+          if (paths.some((changedPath) => isInsideFolder3(path, changedPath))) __ndwRecentTitleFiles.delete(path);
+        }
         void __ndw_refreshRecentTitles(this.app);
       };
       for (const event of ["create", "modify", "delete", "rename"]) {
         this.registerEvent(this.app.vault.on(event, onDefinitionFileChanged));
       }
       let reading = false;
+      let removedSnapshot = "";
       const syncCreations = async () => {
         if (!creationsSyncActive || reading) return;
         reading = true;
@@ -16374,8 +16381,11 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
           const data = await __ndw_readRecents(this.app, true);
           if (!creationsSyncActive || !__ndwRecentTitles) return;
           const changed = creations.merge(data.creations.filter((item) => !__ndw_recentRemoved(data, item)));
+          const removed = JSON.stringify(data.removed);
           __ndw_storeSyncedCreations(this.app, data, creations.snapshot().filter((item) => __ndw_recentTitle(item.word)));
           if (changed) await persistCreations();
+          else if (removed !== removedSnapshot) this.app.workspace.trigger("note-definitions-recent-visits-changed");
+          removedSnapshot = removed;
         } catch (error) {
           console.warn("[note-definitions] recent creations sync failed", error);
         } finally {
@@ -17255,6 +17265,8 @@ function __ndw_removeRecentWord(app, word) {
 
 let __ndwRecentTitles = null;
 let __ndwRecentTitlesRevision = 0;
+let __ndwRecentTitlesScannedRevision = -1;
+let __ndwRecentTitlesComplete = false;
 let __ndwRecentTitlesPending = null;
 let __ndwRecentTitlesConfig = "";
 const __ndwRecentTitleFiles = new Map();
@@ -17272,6 +17284,19 @@ function __ndw_recentTitle(word) {
   return __ndwRecentTitles?.get(__ndw_norm(word));
 }
 
+function __ndw_publishRecentTitles(snapshots, complete, app) {
+  const titles = new Map();
+  for (const snapshot of snapshots.values()) {
+    for (const word of snapshot.words) if (word) titles.set(__ndw_norm(word), word);
+  }
+  const previous = __ndwRecentTitles;
+  const changed = !previous || complete !== __ndwRecentTitlesComplete ||
+    titles.size !== previous.size || [...titles].some(([id, title]) => previous.get(id) !== title);
+  __ndwRecentTitles = titles;
+  __ndwRecentTitlesComplete = complete;
+  if (changed) app.workspace.trigger("note-definitions-recent-visits-changed");
+}
+
 async function __ndw_refreshRecentTitles(app) {
   if (__ndwRecentTitlesPending) return __ndwRecentTitlesPending;
   const refresh = async () => {
@@ -17280,22 +17305,24 @@ async function __ndw_refreshRecentTitles(app) {
       revision = __ndwRecentTitlesRevision;
       const roots = __ndw_recentDefinitionRoots();
       const config = JSON.stringify([roots, window.NoteDefinition?.settings?.defFileParseConfig]);
-      if (__ndwRecentTitles && __ndwRecentTitlesConfig === config) return;
+      if (__ndwRecentTitlesComplete && __ndwRecentTitlesScannedRevision === revision && __ndwRecentTitlesConfig === config) return;
       if (__ndwRecentTitlesConfig !== config) {
-        __ndwRecentTitles = null;
         __ndwRecentTitleFiles.clear();
         __ndwRecentTitlesConfig = config;
       }
 
       const files = app.vault.getMarkdownFiles().filter((file) => roots.some((root) => isInsideFolder3(file.path, root)));
-      const titles = new Map();
       const snapshots = new Map();
-      let complete = true;
-      for (let offset = 0; offset < files.length; offset += 8) {
-        const batch = await Promise.all(files.slice(offset, offset + 8).map(async (file) => {
+      const pendingFiles = files.filter((file) => {
+        const cached = __ndwRecentTitleFiles.get(file.path);
+        if (!cached || cached.mtime !== file.stat?.mtime || cached.size !== file.stat?.size) return true;
+        snapshots.set(file.path, cached);
+        return false;
+      });
+      __ndw_publishRecentTitles(snapshots, pendingFiles.length === 0, app);
+      for (let offset = 0; offset < pendingFiles.length; offset += 8) {
+        const batch = await Promise.all(pendingFiles.slice(offset, offset + 8).map(async (file) => {
           const { path, stat } = file;
-          const cached = __ndwRecentTitleFiles.get(path);
-          if (cached && cached.mtime === stat?.mtime && cached.size === stat?.size) return [path, cached];
           try {
             const raw = await app.vault.adapter.read(path);
             const words = roots.some((root) => path.startsWith(root + "/shards/"))
@@ -17306,22 +17333,16 @@ async function __ndw_refreshRecentTitles(app) {
             return [path, null];
           }
         }));
-        for (const [path, snapshot] of batch) {
-          if (!snapshot) {
-            complete = false;
-            continue;
-          }
-          snapshots.set(path, snapshot);
-          for (const word of snapshot.words) if (word) titles.set(__ndw_norm(word), word);
-        }
         if (revision !== __ndwRecentTitlesRevision) break;
+        for (const [path, snapshot] of batch) {
+          if (snapshot) snapshots.set(path, snapshot);
+        }
       }
       if (revision !== __ndwRecentTitlesRevision) continue;
       __ndwRecentTitleFiles.clear();
       for (const [path, snapshot] of snapshots) __ndwRecentTitleFiles.set(path, snapshot);
-      if (!complete) return;
-      __ndwRecentTitles = titles;
-      app.workspace.trigger("note-definitions-recent-visits-changed");
+      __ndwRecentTitlesScannedRevision = revision;
+      __ndw_publishRecentTitles(snapshots, snapshots.size === files.length, app);
     } while (revision !== __ndwRecentTitlesRevision);
   };
   __ndwRecentTitlesPending = refresh().finally(() => { __ndwRecentTitlesPending = null; });
@@ -20110,6 +20131,7 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     if (this.index < 0) this.index = 0;
     this.pointerStart = null;
     this.starEl = null;
+    this.ratedKeys = new Set();
     this._onPointerDown = this.onPointerDown.bind(this);
     this._onPointerUp = this.onPointerUp.bind(this);
     this._onPointerCancel = this.onPointerCancel.bind(this);
@@ -20174,6 +20196,7 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     this.titleEl.setText(entry.word || "");
     this.contentEl.empty();
     const card = this.contentEl.createDiv({ cls: "ndw-term-detail-card" });
+    if (this.passageDeck) card.addClass("ndw-passage-detail-card");
     const meta = card.createDiv({ cls: "ndw-term-detail-meta" });
     if (entry.aliases?.length) meta.createDiv({ text: entry.aliases.join("、") });
     const date = entry.createdAt ? new Date(entry.createdAt).toLocaleString("zh-CN") : "时间未知";
@@ -20183,7 +20206,10 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     const markdown = this.passageDeck ? __ndw_passageDefinition(entry) : entry.definition || "（暂无定义）";
     __ndw_renderMarkdown(this.app, markdown, body, entry.filePath || "", this);
     if (__ndw_obsidian.Platform.isMobile || __ndw_obsidian.Platform.isTablet) {
-      this.contentEl.createDiv({ cls: "ndw-term-swipe-hint", text: "上滑下一条 · 下滑上一条" });
+      this.contentEl.createDiv({
+        cls: "ndw-term-swipe-hint",
+        text: this.passageDeck ? "上滑下一条 · 下滑上一条 · 左滑不熟悉 · 右滑熟悉" : "上滑下一条 · 下滑上一条"
+      });
     }
     const actions = this.contentEl.createDiv({ cls: "ndw-actions" });
     if (!this.passageDeck) void window.__ndwMountCoreButton?.(actions, entry);
@@ -20252,27 +20278,48 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
   }
 
   onPointerDown(event) {
-    if (event.isPrimary === false) return;
+    if (event.isPrimary === false || event.button !== 0 || this.editModalOpen) return;
     if (event.target.closest?.("button, input, textarea, select, a")) return;
     this.pointerStart = { x: event.clientX, y: event.clientY, id: event.pointerId, target: event.target };
   }
 
   onPointerUp(event) {
     const start = this.pointerStart;
-    this.pointerStart = null;
     if (!start || start.id !== event.pointerId) return;
-    if (start.target.closest?.(".ndw-term-detail-def")) {
-      const def = start.target.closest(".ndw-term-detail-def");
-      if (def.scrollHeight > def.clientHeight + 1) return;
-    }
+    this.pointerStart = null;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
+    if (this.passageDeck && start.target.closest?.(".ndw-passage-detail-card") &&
+      Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
+      void this.ratePassage(dx > 0 ? "familiar" : "unfamiliar");
+      return;
+    }
+    const def = start.target.closest?.(".ndw-term-detail-def");
+    if (def && def.scrollHeight > def.clientHeight + 1) return;
     if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
     void this.move(dy < 0 ? 1 : -1);
   }
 
-  onPointerCancel() {
-    this.pointerStart = null;
+  onPointerCancel(event) {
+    if (this.pointerStart?.id === event.pointerId) this.pointerStart = null;
+  }
+
+  async ratePassage(type) {
+    const entry = this.entry;
+    if (this.editModalOpen || !entry?.id) return;
+    if (this.ratedKeys.has(entry.id)) {
+      new __ndw_obsidian.Notice(`这张卡片已经标记过了：${entry.word}`, 1400);
+      return;
+    }
+    this.ratedKeys.add(entry.id);
+    try {
+      await this.passageDeck.review(entry.id, type);
+    } catch (error) {
+      this.ratedKeys.delete(entry.id);
+      __ndw_passageSaveError(error);
+      return;
+    }
+    new __ndw_obsidian.Notice(type === "familiar" ? `已标记为熟悉：${entry.word}` : `已标记为不熟悉：${entry.word}`, 1600);
   }
 
   matchesEntry(item) {
@@ -21533,7 +21580,6 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     this.cardEl.addEventListener("pointerdown", (event) => this.onPointerDown(event));
     this.cardEl.addEventListener("pointermove", (event) => this.onPointerMove(event));
     this.cardEl.addEventListener("pointerup", (event) => this.onPointerUp(event));
-    this.cardEl.addEventListener("pointercancel", () => this.resetTransform());
     this.outsidePointerHandler = (event) => {
       const target = event.target;
       if (!(target instanceof Element) || !this.modalEl || !this.ownerLeaf) return;
@@ -21544,7 +21590,12 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     document.addEventListener("pointerdown", this.outsidePointerHandler, true);
     this.documentPointerMove = (event) => this.onPointerMove(event);
     this.documentPointerUp = (event) => this.onPointerUp(event);
-    this.documentPointerCancel = () => { this.pointerStart = null; this.scrollTarget = null; this.resetTransform(); };
+    this.documentPointerCancel = (event) => {
+      if (this.pointerStart?.id !== event.pointerId) return;
+      this.pointerStart = null;
+      this.scrollTarget = null;
+      this.resetTransform();
+    };
     document.addEventListener("pointermove", this.documentPointerMove, true);
     document.addEventListener("pointerup", this.documentPointerUp, true);
     document.addEventListener("pointercancel", this.documentPointerCancel, true);
@@ -21874,7 +21925,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   onPointerDown(event) {
-    if (event.button !== 0) return;
+    if (event.isPrimary === false || event.button !== 0 || this.editModalOpen) return;
     if (event.target.closest?.("a, button, input, .def-decoration, .def-link-decoration")) return;
     const def = event.target.closest?.(".ndw-review-def");
     this.scrollTarget = def && def.scrollHeight > def.clientHeight + 2 ? def : null;
@@ -21886,7 +21937,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   onPointerMove(event) {
-    if (!this.pointerStart) return;
+    if (this.pointerStart?.id !== event.pointerId) return;
     const dx = event.clientX - this.pointerStart.x;
     const dy = event.clientY - this.pointerStart.y;
     if (this.scrollTarget && Math.abs(dy) > Math.abs(dx)) {
@@ -21896,7 +21947,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   onPointerUp(event) {
-    if (!this.pointerStart) return;
+    if (this.pointerStart?.id !== event.pointerId) return;
     const dx = event.clientX - this.pointerStart.x;
     const dy = event.clientY - this.pointerStart.y;
     const def = this.scrollTarget;

@@ -1728,6 +1728,8 @@ a.nd-rendered-external-note-link:hover {
 .ndw-term-detail-modal .ndw-term-detail-meta { color: var(--text-muted); font-size: var(--font-ui-smaller); margin-bottom: 6px; }
 .ndw-term-detail-rule { border-top: 1px solid var(--background-modifier-border); margin: 8px 0 12px; }
 .ndw-term-detail-def { max-height: 55vh; overflow: auto; line-height: 1.6; }
+.ndw-passage-detail-card,
+.ndw-passage-detail-card .ndw-term-detail-def { touch-action: pan-y pinch-zoom; }
 .ndw-confirm-list { max-height: 30vh; overflow: auto; padding: 8px 10px; margin: 8px 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); }
 .ndw-confirm-name { padding: 2px 0; }
 
