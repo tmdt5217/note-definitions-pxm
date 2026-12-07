@@ -20359,6 +20359,23 @@ function __ndw_createCardPageHeader(contentEl, title) {
   return head.createDiv({ cls: "ndw-cards-head-actions" });
 }
 
+function __ndw_addPhoneCardExit(headActions, app, title) {
+  if (!__ndw_obsidian.Platform.isMobile || __ndw_isTabletLike()) return;
+  const exit = headActions.createEl("button", {
+    text: "退出",
+    cls: "ndw-cards-exit",
+    attr: { "aria-label": `退出${title}，返回百科全书搜索` }
+  });
+  exit.addEventListener("click", () => {
+    const encyclopedia = app.workspace.getLeavesOfType("nd-encyclopedia")[0];
+    if (encyclopedia) {
+      void app.workspace.revealLeaf(encyclopedia).then(() => encyclopedia.view?._goToSearch?.());
+    } else {
+      void app.commands.executeCommandById("note-definitions-pxm:open-encyclopedia");
+    }
+  });
+}
+
 class __NdwAllTermsView extends __ndw_obsidian.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -22321,17 +22338,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     });
     const start = headActions.createEl("button", { text: "复习", cls: "ndw-cards-exit", attr: { "aria-label": "开始复习卡片" } });
     start.addEventListener("click", () => this.openDefaultReview(false));
-    if (__ndw_obsidian.Platform.isMobile && !__ndw_isTabletLike()) {
-      const exit = headActions.createEl("button", { text: "退出", cls: "ndw-cards-exit", attr: { "aria-label": "退出概念卡片，返回百科全书搜索" } });
-      exit.addEventListener("click", () => {
-        const encyclopedia = this.app.workspace.getLeavesOfType("nd-encyclopedia")[0];
-        if (encyclopedia) {
-          void this.app.workspace.revealLeaf(encyclopedia).then(() => encyclopedia.view?._goToSearch?.());
-        } else {
-          void this.app.commands.executeCommandById("note-definitions-pxm:open-encyclopedia");
-        }
-      });
-    }
+    __ndw_addPhoneCardExit(headActions, this.app, "概念卡片");
     const toolbar = this.contentEl.createDiv({ cls: "ndw-cards-toolbar" });
     const search = toolbar.createEl("input", { type: "search", attr: { placeholder: "搜索", "aria-label": "搜索概念卡片" } });
     search.value = this.query;
@@ -22987,6 +22994,7 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     if (!this.managing) {
       this.reviewButton = headActions.createEl("button", { text: "复习", cls: "ndw-cards-exit", attr: { "aria-label": "开始复习段落卡片" } });
       this.reviewButton.addEventListener("click", () => this.openReview());
+      __ndw_addPhoneCardExit(headActions, this.app, this.getDisplayText());
     }
     const toolbar = this.contentEl.createDiv({ cls: "ndw-cards-toolbar" });
     const input = toolbar.createEl("input", { type: "search", attr: { placeholder: "搜索", "aria-label": "搜索段落卡片" } });
