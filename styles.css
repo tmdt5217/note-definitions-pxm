@@ -1657,6 +1657,10 @@ a.nd-rendered-external-note-link:hover {
 .ndw-hl-main { flex: 1; min-width: 0; }
 .ndw-hl-text { color: var(--text-normal); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ndw-hl-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+.ndw-weread-smear-count { display: block; color: var(--text-accent); font-size: var(--font-ui-smaller); }
+.ndw-weread-smear-count[hidden] { display: none; }
+.ndw-hl-foot .ndw-weread-smear-count { order: -1; margin-inline-end: 8px; }
+.ndw-smear-modal .ndw-weread-smear-count { margin-top: 4px; }
 .ndw-chapter { color: var(--text-faint); font-size: var(--font-ui-smaller); font-weight: 400; text-align: right; }
 .ndw-smear-btn { position: absolute; top: 10px; right: 0; padding: 4px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; }
 .ndw-smear-btn:hover { background: var(--background-modifier-hover); color: var(--text-normal); }

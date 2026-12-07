@@ -17219,6 +17219,90 @@ function __ndw_highlightKey(highlight) {
   ].join(":");
 }
 
+const __NDW_SMEAR_COUNTS_PREFIX = "WeRead/nd-weread-smear-counts-";
+const __ndwSmearCountFiles = new Map();
+let __ndwSmearCountQueue = Promise.resolve();
+
+function __ndw_smearCountKey(note, highlight) {
+  const book = highlight.bookId || note.frontmatter?.bookId;
+  if (book && highlight.chapterUid && highlight.rangeStart !== "" && highlight.rangeStart != null &&
+    highlight.rangeEnd !== "" && highlight.rangeEnd != null) {
+    return JSON.stringify([book, highlight.chapterUid, highlight.rangeStart, highlight.rangeEnd].map(String));
+  }
+  return JSON.stringify([note.file.path, highlight.chapter, highlight.text]);
+}
+
+function __ndw_smearCount(key) {
+  let count = 0;
+  for (const counts of __ndwSmearCountFiles.values()) count += counts.get(key) || 0;
+  return count;
+}
+
+function __ndw_updateSmearCountLabel(label) {
+  const count = __ndw_smearCount(label.dataset.ndwSmearKey);
+  label.hidden = count === 0;
+  label.textContent = count ? `已涂抹 ${count} 次${label.dataset.ndwSmearWarning ? " · 可能重复涂抹" : ""}` : "";
+}
+
+function __ndw_showSmearCount(parent, key, warn = false) {
+  const label = parent.createSpan({ cls: "ndw-weread-smear-count" });
+  label.dataset.ndwSmearKey = key;
+  if (warn) label.dataset.ndwSmearWarning = "true";
+  __ndw_updateSmearCountLabel(label);
+}
+
+function __ndw_queueSmearCounts(task) {
+  const result = __ndwSmearCountQueue.then(task);
+  __ndwSmearCountQueue = result.catch(() => {});
+  return result;
+}
+
+async function __ndw_readSmearCountFile(adapter, path) {
+  const raw = await adapter.read(path);
+  const json = /^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/mu.exec(raw)?.[1];
+  const data = JSON.parse(json || raw);
+  if (data?.version !== 1 || !data.counts || typeof data.counts !== "object" || Array.isArray(data.counts))
+    throw new Error("无法读取涂抹次数记录");
+  return new Map(Object.entries(data.counts).filter(([, count]) => Number.isSafeInteger(count) && count > 0));
+}
+
+function __ndw_loadSmearCounts(app) {
+  return __ndw_queueSmearCounts(async () => {
+    const adapter = app.vault.adapter;
+    if (!(await adapter.exists("WeRead"))) return;
+    const { files } = await adapter.list("WeRead");
+    const paths = files.filter((path) => path.startsWith(__NDW_SMEAR_COUNTS_PREFIX) && path.endsWith(".md"));
+    await Promise.all(paths.map(async (path) => {
+      try {
+        __ndwSmearCountFiles.set(path, await __ndw_readSmearCountFile(adapter, path));
+      } catch (error) {
+        console.warn("[note-definitions] WeRead smear counts read failed", error);
+      }
+    }));
+    document.querySelectorAll(".ndw-weread-smear-count").forEach(__ndw_updateSmearCountLabel);
+  }).catch((error) => console.warn("[note-definitions] WeRead smear counts load failed", error));
+}
+
+function __ndw_recordSmearCount(app, key) {
+  return __ndw_queueSmearCounts(async () => {
+    const adapter = app.vault.adapter;
+    const device = __ndw_deviceId().replace(/[^\w.-]+/gu, "-");
+    const path = `${__NDW_SMEAR_COUNTS_PREFIX}${device}.md`;
+    if (!(await adapter.exists("WeRead"))) {
+      try { await adapter.mkdir("WeRead"); }
+      catch (error) { if (!(await adapter.exists("WeRead"))) throw error; }
+    }
+    const counts = await adapter.exists(path)
+      ? await __ndw_readSmearCountFile(adapter, path)
+      : new Map(__ndwSmearCountFiles.get(path));
+    counts.set(key, (counts.get(key) || 0) + 1);
+    const data = JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }, null, 2);
+    await adapter.write(path, ["# ND 微信读书涂抹次数", "", "```json", data, "```", ""].join("\n"));
+    __ndwSmearCountFiles.set(path, counts);
+    document.querySelectorAll(".ndw-weread-smear-count").forEach(__ndw_updateSmearCountLabel);
+  });
+}
+
 function __ndw_bookmarkFor(progress, notePath) {
   if (!progress) return null;
   const bookmark = progress.bookmarks?.[notePath];
@@ -17888,7 +17972,7 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
       if (current.definition.includes(addition) && current.definition.includes(source)) {
         new __ndw_obsidian.Notice("这条内容已经在该词条里，未重复追加。");
         this.close();
-        this.onResolved("saved");
+        this.onResolved("skipped");
         return;
       }
       const aliasList = __ndw_aliases([
@@ -18209,6 +18293,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     }
     const sourceCard = this.contentEl.createDiv({ cls: "ndw-source-card" });
     sourceCard.createDiv({ cls: "ndw-source", text: this.source });
+    if (this.smearCountKey) __ndw_showSmearCount(sourceCard, this.smearCountKey, true);
     this.smearHint = sourceCard.createDiv({
       cls: "ndw-hint"
     });
@@ -18667,9 +18752,9 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
           title: this.title,
           author: this.author
         }, (status) => {
-          if (status !== "saved") return;
+          if (status !== "saved" && status !== "skipped") return;
           this.close();
-          window.setTimeout(() => this.onDone("saved"), 80);
+          window.setTimeout(() => this.onDone(status), 80);
         }).open();
         return;
       }
@@ -18923,6 +19008,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     this.modalEl.addClass("ndw-wr-card-modal");
     this.pane = __ndw_confineModalToPane(this, this.ownerLeaf, { width: 700 });
     this.titleEl.setText("浏览卡片");
+    void __ndw_loadSmearCounts(this.app);
     await __ndw_loadHighlightFavorites(this.app);
     await __ndw_loadHighlightBrowserProgress(this.app, true);
     const saved = __ndwHighlightBrowserProgress().books[this.note.file.path];
@@ -18953,7 +19039,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
     smear.addEventListener("click", () => {
       const highlight = this.highlights[this.index];
       if (!highlight || !this.plugin) return;
-      __ndw_openSmear(this.plugin, this.note, highlight);
+      __ndw_openWeReadSmear(this.plugin, this.note, highlight);
     });
     const nav = actions.createDiv({ cls: "ndw-wr-card-nav" });
     const prev = nav.createEl("button", { text: "上一条" });
@@ -19030,6 +19116,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
       });
     }
     this.cardEl.createDiv({ cls: "ndw-wr-card-meta", text: highlight.chapter || "未分章" });
+    __ndw_showSmearCount(this.cardEl, __ndw_smearCountKey(this.note, highlight));
     if (highlight.source) this.cardEl.createDiv({ cls: "ndw-wr-card-source", text: highlight.source });
   }
 
@@ -19826,6 +19913,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }
     this.currentNote = note;
     this.currentHighlights = highlights;
+    void __ndw_loadSmearCounts(this.app);
     await __ndw_loadHighlightFavorites(this.app);
     if (renderToken !== this.renderToken) return;
     const head = this.contentEl.createDiv({ cls: "ndw-highlight-head" });
@@ -19840,6 +19928,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
       const footer = main.createDiv({ cls: "ndw-hl-foot" });
       footer.createSpan({ cls: "ndw-chapter", text: highlight.chapter || "未分章" });
+      __ndw_showSmearCount(footer, __ndw_smearCountKey(note, highlight));
       main.addEventListener("pointerdown", () => {
         const selection = window.getSelection();
         main.__ndwHadTextSelection = Boolean(
@@ -19931,13 +20020,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       return;
     }
     const highlight = highlights[index];
-    __ndw_openSmear(this.plugin, note, highlight, (status) => {
+    __ndw_openWeReadSmear(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") this.runQueue(note, highlights, index + 1);
     });
   }
 
   openSmear(note, highlight) {
-    __ndw_openSmear(this.plugin, note, highlight);
+    __ndw_openWeReadSmear(this.plugin, note, highlight);
   }
 }
 
@@ -23352,6 +23441,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     this.currentNote = note;
     this.currentHighlights = highlights;
     this.highlightRows = [];
+    void __ndw_loadSmearCounts(this.app);
     const tools = new __ndw_obsidian.Setting(this.bodyEl)
       .setName(`共 ${highlights.length} 条高亮`)
       .setDesc("勾选后点“涂抹选中”，会逐条打开涂抹界面。");
@@ -23366,6 +23456,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       const row = new __ndw_obsidian.Setting(this.bodyEl)
         .setName(highlight.chapter || "未分章")
         .setDesc(highlight.text.length > 220 ? `${highlight.text.slice(0, 220)}…` : highlight.text);
+      __ndw_showSmearCount(row.descEl, __ndw_smearCountKey(note, highlight));
       const checkbox = row.controlEl.createEl("input", { type: "checkbox" });
       const key = __ndw_highlightKey(highlight);
       this.highlightRows.push({ key, row, index });
@@ -23383,7 +23474,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
           this.rememberSelection(note, key);
           this.close();
           window.setTimeout(() => {
-            __ndw_openSmear(this.plugin, note, highlight, (status) => {
+            __ndw_openWeReadSmear(this.plugin, note, highlight, (status) => {
               if (status === "saved" || status === "skipped") {
                 new __NdwWereadModal(this.plugin).open();
               }
@@ -23442,7 +23533,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     }
     const highlight = highlights[index];
     this.rememberSelection(note, __ndw_highlightKey(highlight));
-    __ndw_openSmear(this.plugin, note, highlight, (status) => {
+    __ndw_openWeReadSmear(this.plugin, note, highlight, (status) => {
       if (status === "saved" || status === "skipped") {
         this.runQueue(note, highlights, index + 1);
       }
@@ -23730,6 +23821,26 @@ function __ndw_installMobileToolbarCommand(app, commandId) {
 
 function __ndw_openSmear(plugin, note, highlight, onDone = () => {}) {
   new __NdwSmearModal(plugin, note, highlight, onDone).open();
+}
+
+function __ndw_openWeReadSmear(plugin, note, highlight, onDone = () => {}) {
+  const key = __ndw_smearCountKey(note, highlight);
+  let completed = false;
+  const modal = new __NdwSmearModal(plugin, note, highlight, (status) => {
+    if (completed) return;
+    completed = true;
+    if (status !== "saved") {
+      onDone(status);
+      return;
+    }
+    void __ndw_recordSmearCount(plugin.app, key).catch((error) => {
+      console.warn("[note-definitions] WeRead smear count save failed", error);
+      new __ndw_obsidian.Notice("已加入 ND，但涂抹次数未能保存。");
+    }).then(() => onDone(status));
+  });
+  modal.smearCountKey = key;
+  modal.open();
+  void __ndw_loadSmearCounts(plugin.app);
 }
 
 function __ndw_smearFromText(app, plugin, text, allowEmpty = false) {
