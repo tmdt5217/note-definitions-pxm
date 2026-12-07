@@ -6864,7 +6864,7 @@ ${issues.join("\n")}`);
           cls: "nd-ency-nav-btn nd-ency-smear-btn",
           attr: { "aria-label": "\u6D82\u62B9\u9009\u8BCD" }
         });
-        smearBtn.style.cssText = "width:28px;height:28px;border-radius:50%;background:#ccc;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;opacity:0.7;-webkit-tap-highlight-color:transparent;touch-action:manipulation;";
+        smearBtn.style.cssText = "width:28px;height:28px;border-radius:50%;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;opacity:0.7;-webkit-tap-highlight-color:transparent;touch-action:manipulation;";
         __ndw_setNativeIcon(smearBtn, "pointer", __NDW_ICON_POINTER);
         const openSmearFromSearch = async (e) => {
           e.stopPropagation();
@@ -6874,11 +6874,11 @@ ${issues.join("\n")}`);
           let text = selected.trim() || input.value.trim() || String(window.getSelection()?.toString() || "").trim();
           if (!text) {
             try {
-              text = String(await navigator.clipboard.readText() || "").trim();
+              text = __ndw_formatClipboardText(String(await navigator.clipboard.readText() || ""));
             } catch {
               try {
                 const electron = typeof require === "function" ? require("electron") : null;
-                text = String(electron?.clipboard?.readText?.() || "").trim();
+                text = __ndw_formatClipboardText(String(electron?.clipboard?.readText?.() || ""));
               } catch {
                 text = "";
               }
@@ -7006,6 +7006,7 @@ ${issues.join("\n")}`);
         syncSurfaceActions();
         void syncSmearVisibility();
         const resultsWrap = this.contentEl.createDiv({ cls: "nd-ency-results-wrap" });
+        __ndw_mountEncyclopediaDock(this.contentEl, this.app);
         input.addEventListener("input", () => {
           clearTimeout(debounceTimer);
           const generation = ++searchGeneration;
@@ -9987,7 +9988,10 @@ function splitDefinitionCitations(definition, decodeNamespace = true) {
   mapMarkdownProse(definition, (prose, base) => {
     let offset = base;
     for (const line of prose.split(/(?<=\n)/u)) {
-      if ([LABEL, LEGACY_LABEL].includes(line.trim()) && (offset === 0 || /\r?\n\r?\n$/u.test(definition.slice(0, offset)))) {
+      const referenceHeading = /^\s*#*\s*参考文献[：:]?\s*$/u.test(line) &&
+        /^\s*\[\^[^\]\s]+\]:/u.test(definition.slice(offset + line.length));
+      if (([LABEL, LEGACY_LABEL].includes(line.trim()) || referenceHeading) &&
+        (offset === 0 || /\r?\n\r?\n$/u.test(definition.slice(0, offset)))) {
         marker = offset;
         markerEnd = offset + line.length;
       }
@@ -10625,8 +10629,23 @@ function attachDefinitionCitationCommand(app, parent, getEditor, field) {
 }
 
 // src/editor/definition-citation-display.ts
+function moveDefinitionSourceDivider(root) {
+  if (!root.querySelector(".footnotes > hr")) return;
+  let heading = null;
+  for (const element of root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, .footnotes > hr")) {
+    if (element.matches(".footnotes > hr")) {
+      if (heading) heading.before(element);
+      heading = null;
+    } else if (!element.closest(".footnotes, blockquote") &&
+      /^(?:来源|脚注／引文|参考文献)\s*[：:]?$/u.test(element.textContent.trim())) {
+      heading = element;
+    }
+  }
+}
+
 function compactDefinitionCitations(root) {
   var _a, _b, _c;
+  moveDefinitionSourceDivider(root);
   const notes = /* @__PURE__ */ new Map();
   for (const note of Array.from(root.querySelectorAll(".footnotes li[id]"))) {
     notes.set(`#${note.id}`, (note.textContent || "").replace(/↩[︎️]?/gu, "").trim());
@@ -17979,7 +17998,8 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
         ...(current.aliases || []),
         ...(this.payload.aliases || [])
       ].join(",")).filter((alias) => __ndw_norm(alias) !== __ndw_norm(current.word));
-      const definition = __ndw_appendContentWithSource(__ndw_repairOrphanFootnotes(current.definition), addition, source);
+      const currentDefinition = __ndw_repairOrphanFootnotes(current.definition);
+      const definition = __ndw_appendContentWithSource(currentDefinition, addition, source, this.payload.manualCitations);
       await window.NoteDefinition.shardedDefinitions.update(
         { path: current.path, word: current.word },
         { word: current.word, aliases: aliasList, definition }
@@ -18158,8 +18178,26 @@ function __ndw_repairOrphanFootnotes(definition) {
   return text.replace(/\[\^([^\]\s]+)\](?!:)/gu, (marker, id) => defined.has(String(id).toLowerCase()) ? marker : "");
 }
 
-function __ndw_appendContentWithSource(definition, content, source) {
+function __ndw_appendContentWithSource(definition, content, source, manualCitations = false) {
   const current = String(definition || "").trim();
+  const existing = splitDefinitionCitations(current, false);
+  if (manualCitations && splitDefinitionCitations(content, false).citations) {
+    const used = collectDefinitionFootnoteIds([current]);
+    const mapped = new Map();
+    let number = 1;
+    const numbered = mapFootnotes(content, (id) => {
+      const key = id.toLowerCase();
+      if (!mapped.has(key)) {
+        while (used.has(String(number))) number++;
+        mapped.set(key, String(number++));
+      }
+      return mapped.get(key);
+    });
+    const incoming = splitDefinitionCitations(numbered, false);
+    const body = [existing.body, incoming.body].filter(Boolean).join("\n\n");
+    const sources = [existing.citations, incoming.citations].filter(Boolean).join("\n");
+    return `${body}\n\n${LABEL}\n${sources}`;
+  }
   const body = __ndw_stripCitation(content).trim();
   if (!body) return current;
   const sourceText = String(source || "").trim();
@@ -18174,22 +18212,9 @@ function __ndw_appendContentWithSource(definition, content, source) {
     return `${line.trimEnd()} ${marker}`;
   }).join("\n");
   const block = sourceText ? (bullets ? marked : `${body} ${marker}`) : body;
-  const labelRe = /(^|\n)[ \t]*\*\*(?:来源|脚注／引文)：\*\*[ \t]*(?=\n|$)/gu;
-  let labelMatch = null;
-  let match;
-  while ((match = labelRe.exec(current))) labelMatch = match;
-  let contentBefore = current;
-  let sourceSection = "";
-  if (labelMatch) {
-    const labelIndex = labelMatch.index + (labelMatch[1] ? labelMatch[1].length : 0);
-    contentBefore = current.slice(0, labelIndex).trimEnd();
-    sourceSection = current.slice(labelIndex).trim();
-  }
-  let result = [contentBefore, block].filter(Boolean).join("\n");
-  if (sourceText) {
-    if (sourceSection) result = `${result}\n\n${sourceSection}\n[^${number}]: ${sourceText}`;
-    else result = `${result}\n\n**来源：**\n[^${number}]: ${sourceText}`;
-  }
+  let result = [existing.body, block].filter(Boolean).join("\n");
+  const sources = [existing.citations, sourceText && `[^${number}]: ${sourceText}`].filter(Boolean).join("\n");
+  if (sources) result = `${result}\n\n${LABEL}\n${sources}`;
   return result.trim();
 }
 
@@ -18379,26 +18404,12 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       .setName("定义")
       .setDesc("ND 字段 definition；可留空；默认整条高亮，可编辑。");
     definitionSetting.settingEl.addClass("ndw-definition-setting");
-    const citationLabel = definitionSetting.controlEl.createEl("label", { cls: "ndw-citation-toggle" });
-    this.citationInput = citationLabel.createEl("input", { type: "checkbox", cls: "ndw-citation-input" });
-    this.citationBox = citationLabel.createEl("span", { cls: "ndw-citation-box" });
-    citationLabel.createSpan({ text: "插入引文" });
-    this.citationInput.addEventListener("change", () => {
-      this.citationBox?.classList.toggle("is-checked", this.citationInput.checked);
-      if (!this.definitionEditor && !this.definitionInput) return;
-      const current = this.getDefinitionValue();
-      const wasGenerated = current === this.generatedDefinition;
-      const next = this.passage ? this.formatPassageBody(this.passageBody(current)) : this.citationInput.checked
-        ? __ndw_citationDefinition(current, this.source, this.blankCitationSource)
-        : __ndw_stripCitation(current);
-      if (wasGenerated) this.generatedDefinition = next;
-      this.setDefinitionValue(next);
+    const citationButton = definitionSetting.controlEl.createEl("button", {
+      text: "插入引文", cls: "nd-definition-insert-citation", attr: { type: "button" }
     });
-    const defaultCitation = passage ? passage.citation !== false : Boolean(this.source);
-    if (defaultCitation) {
-      this.citationInput.checked = true;
-      this.citationBox?.classList.add("is-checked");
-    }
+    citationButton.addEventListener("pointerdown", (event) => event.preventDefault());
+    citationButton.addEventListener("click", () => this.openCitation());
+    this.automaticCitation = passage ? passage.citation !== false : Boolean(this.source);
     const initialDefinition = this.generatedDefinition = this.smearDefinition();
     this.definitionEditor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(
       this.app,
@@ -18413,6 +18424,10 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       });
       this.definitionInput.value = initialDefinition;
     }
+    this.contentEl.addEventListener("focusin", (event) => {
+      if (event.target === this.definitionInput || event.target?.closest?.(".nd-definition-markdown-editor"))
+        this.definitionFocused = true;
+    });
 
     const actions = this.contentEl.createDiv({ cls: "ndw-actions" });
     const cancel = actions.createEl("button", { text: "取消" });
@@ -18471,7 +18486,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     const selection = this.definitionSelection;
     if (this.passage) return this.formatPassageBody(selection?.passage ?? this.highlight.text);
     const body = selection ? __ndw_stripTrailingFootnoteRefs(selection.term) : __ndw_plainDefinition(this.highlight.text.trim());
-    return this.citationInput.checked
+    return this.automaticCitation
       ? __ndw_citationDefinition(body, this.source, this.blankCitationSource)
       : __ndw_plainDefinition(body);
   }
@@ -18485,8 +18500,54 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   }
 
   formatPassageBody(body) {
-    this.passageCitation = this.citationInput.checked ? __ndw_passageCitation(body, this.passageSource) : null;
+    this.passageCitation = this.automaticCitation ? __ndw_passageCitation(body, this.passageSource) : null;
     return this.passageCitation?.markdown ?? body;
+  }
+
+  openCitation() {
+    const editor = this.definitionEditor?.getCitationEditor?.() ||
+      (this.definitionInput && textareaCitationEditor(this.definitionInput));
+    if (!editor) {
+      new __ndw_obsidian.Notice("正文编辑器尚未就绪，请稍后再试。");
+      return;
+    }
+    const before = editor.getValue();
+    const cursor = this.definitionFocused ? editor.getOffset() : splitDefinitionCitations(before, false).body.length;
+    const footnotes = this.app.plugins?.plugins?.["footnote-shortcut-pxm"];
+    if (typeof footnotes?.openCitation === "function") {
+      // Present the existing ND source block as a Footnote Shortcut reference section.
+      // Keep the heading width so cursor offsets stay in the original document.
+      const toReferences = (text) => mapMarkdownProse(text, (prose) => prose.replace(
+        /^(\*\*(?:来源：|脚注／引文：)\*\*)(?=\r?\n(?:[ \t]*\r?\n)? {0,3}\[\^[^\]\s]+\]:)/gmu,
+        (heading) => "参考文献".padEnd(heading.length)
+      ));
+      let change;
+      // The adapter keeps the standalone citation command on the embedded editor.
+      footnotes.openCitation({
+        getValue: () => toReferences(editor.getValue()),
+        posToOffset: (position) => position,
+        offsetToPos: (offset) => offset,
+        replaceRange: (insert, from, to) => { change = { insert, from, to }; },
+        setCursor: (offset) => {
+          if (!change || !this.contentEl.isConnected) return;
+          const projected = toReferences(before);
+          const result = projected.slice(0, change.from) + change.insert + projected.slice(change.to);
+          const edit = minimalChange(before, result);
+          editor.replace(edit.from, edit.to, edit.insert, offset);
+          this.manualCitations = true;
+        },
+        focus() {}
+      }, this.note.file?.path ? this.note.file : null, cursor);
+      return;
+    }
+    new DefinitionCitationSourceModal(this.app, definitionCitationSources(before), (source) => {
+      if (!this.contentEl.isConnected || editor.getValue() !== before) return false;
+      const result = insertDefinitionCitation(before, "", cursor, source);
+      if (!result) return false;
+      editor.replace(result.change.from, result.change.to, result.change.insert, result.cursor);
+      this.manualCitations = true;
+      return true;
+    }).open();
   }
 
   setDefinitionValue(value) {
@@ -18699,7 +18760,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.saveGuardUntil = Date.now() + 500;
     if (this.passage) {
       const prompt = this.termInput.value.trim();
-      const body = this.passageBody(this.getDefinitionValue());
+      const definition = this.getDefinitionValue();
+      const body = this.passageBody(definition);
       if (!prompt) {
         new __ndw_obsidian.Notice(`请先涂抹或填写${this.termLabel}。`);
         return;
@@ -18710,7 +18772,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       try {
         const card = await this.plugin.passageDeck.save({
           ...this.passage, prompt, remarks, body,
-          citation: Boolean(this.citationInput.checked && this.passageSource) && !splitDefinitionCitations(body, false).citations
+          citation: body !== definition
         });
         this.close();
         this.onDone(this.initialPassage ? card : "saved");
@@ -18747,6 +18809,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
           word,
           aliases,
           definition,
+          manualCitations: this.manualCitations,
           quote: this.highlight.text.trim(),
           source: this.source,
           title: this.title,
@@ -20100,6 +20163,7 @@ function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component 
     Promise.resolve(renderer.render(app, markdown, staging, sourcePath, component))
       .then(() => {
         if (!target.isConnected) return;
+        moveDefinitionSourceDivider(staging);
         bindDefinitionNoteLinks(app, staging, sourcePath);
         target.empty();
         while (staging.firstChild) target.appendChild(staging.firstChild);
@@ -20425,7 +20489,7 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     if (this.editModalOpen) return;
     let list = this.getEntries ? this.getEntries() : this.entries;
     if (!Array.isArray(list) || !list.length) return;
-    let index = list.findIndex((item) => this.matchesEntry(item));
+    let index = list[this.index] && this.matchesEntry(list[this.index]) ? this.index : list.findIndex((item) => this.matchesEntry(item));
     if (index < 0) index = this.index;
     let next = index + delta;
     if (next >= list.length && this.loadMore) {
@@ -20441,7 +20505,7 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
       return;
     }
     this.index = next;
-    this.renderEntry(list[next]);
+    this.renderEntry(this.passageDeck ? __ndw_passageEntry(this.passageDeck.cards.get(list[next].id) || list[next]) : list[next]);
   }
 
   onClose() {
@@ -20541,6 +20605,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     this.coreOnly = false;
     this._lastCoreMove = [];
     this.selected = new Set();
+    this.selectedEntries = new Map();
     this.deleteButton = null;
     this.selectionCountEl = null;
     this.searchTimer = null;
@@ -20593,10 +20658,11 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       });
       return;
     }
+    this.termTotal = await this.termIndex.count();
     this.show();
     this.refreshRef = this.app.workspace.on("note-definitions-changed", this.refresh);
     this.windowFocusHandler = () => {
-      if (this.contentEl?.isConnected) void this.refresh();
+      if (this.contentEl?.isConnected) void this.refresh(false);
     };
     window.addEventListener("focus", this.windowFocusHandler);
   }
@@ -20604,6 +20670,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
   async onClose() {
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
+    this.termRequest?.abort();
     if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
     if (this.searchTimer) window.clearTimeout(this.searchTimer);
@@ -20616,7 +20683,8 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     this.windowFocusHandler = null;
   }
 
-  refresh() {
+  refresh(rebuild = true) {
+    if (rebuild === false && this.termIndex?.__ready) return;
     if (!this.termIndex) return;
     if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
     this.refreshTimer = window.setTimeout(async () => {
@@ -20624,9 +20692,11 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       if (!this.contentEl?.isConnected) return;
       await __ndw_loadCardState(this.app, true);
       if (this.termIndex) {
-        this.termIndex.__ready = null;
-        await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
+        const folder = String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, "");
+        if (!this.termIndex.__ready) this.termIndex.__ready = this.termIndex.build(folder);
+        await this.termIndex.__ready;
       }
+      this.termTotal = await this.termIndex.count();
       this.show();
     }, 350);
   }
@@ -20758,7 +20828,7 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     updateCoreActionLabel();
     coreSelected.addEventListener("click", () => {
       closeCoreMenu();
-      const entries = [...this._loadedEntries.values()].filter((entry) => this.selected.has(entry.word));
+      const entries = this.selectedRows();
       if (!entries.length) {
         new __ndw_obsidian.Notice(this.coreOnly ? "请先勾选要移出核心库的词条。" : "请先勾选要加入核心库的词条。");
         return;
@@ -20797,8 +20867,15 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     selectAll.addEventListener("click", () => {
       const entries = [...this._loadedEntries.values()];
       const allSelected = entries.length > 0 && entries.every((entry) => this.selected.has(entry.word));
-      if (allSelected) this.selected.clear();
-      else for (const entry of entries) this.selected.add(entry.word);
+      if (allSelected) {
+        this.selected.clear();
+        this.selectedEntries.clear();
+      } else {
+        for (const entry of entries) {
+          this.selected.add(entry.word);
+          this.selectedEntries.set(entry.word, entry);
+        }
+      }
       this.syncSelectionChecks();
       this.updateSelectionUI();
     });
@@ -20807,96 +20884,89 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     this.selectionCountEl = toolbar.createSpan({ cls: "ndw-selection-count" });
     this.countEl = toolbar.createSpan({ cls: "ndw-count" });
     this.listEl = this.contentEl.createDiv({ cls: "ndw-all-terms-list" });
+    const paging = this.contentEl.createDiv({ cls: "ndw-cards-paging" });
+    paging.hidden = this.termTotal <= 50000;
+    this.termPreviousEl = paging.createEl("button", { text: "上一页" });
+    this.termPageEl = paging.createSpan();
+    this.termNextEl = paging.createEl("button", { text: "下一页" });
+    this.termPreviousEl.addEventListener("click", () => this.changeTermPage(-1));
+    this.termNextEl.addEventListener("click", () => this.changeTermPage(1));
     this.applyFilter();
   }
 
-  applyFilter() {
+  applyFilter(page = 0) {
+    this.termRequest?.abort();
+    this.sentinelObserver?.disconnect();
     const cutoff = this.days > 0 ? Date.now() - this.days * 86400000 : 0;
-    const query = this.query.trim().toLowerCase();
-    this._termsFilter = (entry) => {
-      if (this.coreOnly && entry.tier !== "core") return false;
-      if (query) {
-        const haystack = `${entry.word} ${(entry.aliases || []).join(" ")} ${entry.definition}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      if (!cutoff) return true;
-      if (!entry.createdAt || entry.createdAt < cutoff) return false;
-      return true;
-    };
-    this._termsCursor = null;
+    const coreOnly = this.coreOnly;
+    this._termsFilter = cutoff || coreOnly ? (entry) =>
+      (!coreOnly || entry.tier === "core") && (!cutoff || Number(entry.createdAt) >= cutoff) : null;
+    if (page === 0) this.termPageCursors = [null];
+    this.termPage = page;
+    this._termsCursor = this.termPageCursors[page];
     this._termsHasMore = true;
     this._loadedEntries.clear();
     this.rendered = 0;
-    this.visible = this.pageSize;
     this.listEl.empty();
     this.sentinelEl = this.listEl.createDiv({ cls: "ndw-load-sentinel" });
     this.sentinelEl.setText("正在加载…");
     this.countEl?.setText("加载中…");
     this.updateSelectionUI();
+    this.termPageEl.setText(`第 ${page + 1} 页`);
+    this.termPreviousEl.disabled = page === 0;
+    this.termNextEl.disabled = true;
     void this.appendPage();
   }
 
+  changeTermPage(dir) {
+    if (this._termsLoading || this.termPage + dir < 0 || (dir > 0 && !this._termsHasMore)) return;
+    this.contentEl.scrollTop = 0;
+    this.applyFilter(this.termPage + dir);
+  }
+
   async appendPage() {
-    if (!this.listEl || !this.sentinelEl || this._termsLoading) return;
-    if (!this.termIndex || !this._termsHasMore) return;
+    if (!this.listEl || !this.sentinelEl || !this.termIndex || !this._termsHasMore) return;
+    if (this._termsLoading && !this.termRequest?.signal.aborted) return;
+    const controller = this.termRequest = new AbortController();
     this._termsLoading = true;
+    const paged = this.termTotal > 50000;
     try {
-      let page;
-      if (this.query.trim()) {
-        const total = await this.termIndex.count();
-        if (total > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true) {
-          if (!this._largeSearchNoticeShown) {
-            this._largeSearchNoticeShown = true;
-            new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
-          }
-          const rows = await this.termIndex.query({ q: this.query.trim(), limit: 5000 });
-          const matches = rows.filter(this._termsFilter);
-          matches.sort((a, b) => {
-            const dir = this.sortOrder === "asc" ? 1 : -1;
-            if (this.sortMode === "name") return dir * String(a.word || "").localeCompare(String(b.word || ""), "zh");
-            return dir * ((Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
-          });
-          const offset = this._loadedEntries.size;
-          page = { items: matches.slice(offset, offset + this.pageSize), nextCursor: null };
-          this._termsHasMore = offset + page.items.length < matches.length;
-          this._termsCursor = null;
-        } else {
-          page = await this.termIndex.searchPage({
-            q: this.query.trim(),
-            limit: this.pageSize,
-            cursor: this._termsCursor,
-            order: this.sortOrder,
-            sort: this.sortMode,
-            filter: this._termsFilter
-          });
-          this._termsCursor = page.nextCursor;
-          this._termsHasMore = Boolean(page.nextCursor);
-        }
-      } else {
-        page = await this.termIndex.scanPage({
-          limit: this.pageSize,
-          cursor: this._termsCursor,
-          order: this.sortOrder,
-          sort: this.sortMode,
-          filter: this._termsFilter
-        });
-        this._termsCursor = page.nextCursor;
-        this._termsHasMore = Boolean(page.nextCursor);
+      const options = {
+        limit: this.pageSize, cursor: this._termsCursor, order: this.sortOrder, sort: this.sortMode,
+        filter: this._termsFilter, signal: controller.signal
+      };
+      const query = this.query.trim();
+      const titleOnly = paged || window.NoteDefinition?.settings?.highPerformanceMode === true;
+      if (query && titleOnly && !this._largeSearchNoticeShown) {
+        this._largeSearchNoticeShown = true;
+        new __ndw_obsidian.Notice("大规模词库使用词条名称和别名搜索。", 6000);
       }
+      const page = query
+        ? await this.termIndex.searchPage({ ...options, q: query, titleOnly })
+        : await this.termIndex.scanPage(options);
+      if (controller.signal.aborted || !this.listEl?.isConnected) return;
+      this._termsCursor = page.nextCursor;
+      this._termsHasMore = Boolean(page.nextCursor);
+      this.termPageCursors[this.termPage + 1] = page.nextCursor;
+      this.termNextEl.disabled = !page.nextCursor;
+      const rows = [];
       for (const entry of page.items) {
         const key = `${entry.word}\u0000${entry.filePath}`;
         if (this._loadedEntries.has(key)) continue;
         this._loadedEntries.set(key, entry);
-        this.listEl.insertBefore(this.makeRow(entry), this.sentinelEl);
+        if (this.selected.has(entry.word)) this.selectedEntries.set(entry.word, entry);
+        const row = this.makeRow(entry);
+        this.listEl.insertBefore(row, this.sentinelEl);
+        rows.push(row);
         this.rendered += 1;
       }
-      this.alignRowCheckboxes();
-      window.requestAnimationFrame(() => this.alignRowCheckboxes());
-      const total = await this.termIndex.count();
-      this.countEl?.setText(`${total} 条${this._loadedEntries.size ? ` · 已加载 ${this._loadedEntries.size}` : ""}`);
+      window.requestAnimationFrame(() => this.alignRowCheckboxes(rows));
+      this.countEl?.setText(`${this.termTotal} 条${this._loadedEntries.size ? ` · 已加载 ${this._loadedEntries.size}` : ""}`);
       if (!this._loadedEntries.size) {
         this.sentinelEl.setText("没有匹配的词条");
         this.sentinelEl.addClass("is-done");
+      } else if (paged) {
+        this.sentinelEl.setText("");
       } else if (!this._termsHasMore) {
         this.sentinelEl.setText(`已显示全部 ${this._loadedEntries.size} 条`);
         this.sentinelEl.addClass("is-done");
@@ -20906,13 +20976,14 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       }
       this.updateSelectionUI();
     } finally {
-      this._termsLoading = false;
+      if (this.termRequest === controller) this._termsLoading = false;
     }
   }
 
-  alignRowCheckboxes() {
-    if (!this.listEl) return;
-    for (const row of this.listEl.querySelectorAll(".ndw-term-row")) {
+  alignRowCheckboxes(rows) {
+    const positions = [];
+    for (const row of rows) {
+      if (!row.isConnected) continue;
       const checkbox = row.querySelector(".ndw-term-check");
       const name = row.querySelector(".ndw-term-name");
       if (!checkbox || !name) continue;
@@ -20921,8 +20992,9 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       const boxHeight = checkbox.getBoundingClientRect().height || 18;
       const lineHeight = Number.parseFloat(window.getComputedStyle(name).lineHeight) || nameRect.height;
       const top = nameRect.top + lineHeight / 2 - (rowRect.top + row.clientTop) - boxHeight / 2;
-      checkbox.style.setProperty("top", `${Math.round(top * 10) / 10}px`, "important");
+      positions.push({ checkbox, top });
     }
+    for (const { checkbox, top } of positions) checkbox.style.setProperty("top", `${Math.round(top * 10) / 10}px`, "important");
   }
 
   syncSelectionChecks() {
@@ -20948,8 +21020,13 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     }
   }
 
+  selectedRows() {
+    return this.termTotal > 50000 ? [...this.selectedEntries.values()] :
+      [...this._loadedEntries.values()].filter((entry) => this.selected.has(entry.word));
+  }
+
   deleteSelected() {
-    const entries = [...this._loadedEntries.values()].filter((entry) => this.selected.has(entry.word));
+    const entries = this.selectedRows();
     if (!entries.length) {
       new __ndw_obsidian.Notice("没有选中词条。");
       return;
@@ -20980,10 +21057,12 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
       }
     }
     this.selected.clear();
+    this.selectedEntries.clear();
     if (this.termIndex) {
       this.termIndex.__ready = null;
       await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
     }
+    this.termTotal = await this.termIndex.count();
     this.show();
     if (deleted.length) {
       __ndw_showUndoNotice(`已删除 ${deleted.length} 个词条`, async () => {
@@ -20999,7 +21078,10 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
           this.termIndex.__ready = null;
           await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
         }
-        if (this.contentEl?.isConnected) this.show();
+        if (this.contentEl?.isConnected) {
+          this.termTotal = await this.termIndex.count();
+          this.show();
+        }
       });
     }
     if (failures.length) {
@@ -21014,19 +21096,35 @@ class __NdwAllTermsView extends __ndw_obsidian.ItemView {
     checkbox.checked = this.selected.has(entry.word);
     checkbox.addEventListener("click", (event) => event.stopPropagation());
     checkbox.addEventListener("change", () => {
-      if (checkbox.checked) this.selected.add(entry.word);
-      else this.selected.delete(entry.word);
+      if (checkbox.checked) {
+        this.selected.add(entry.word);
+        this.selectedEntries.set(entry.word, entry);
+      } else {
+        this.selected.delete(entry.word);
+        this.selectedEntries.delete(entry.word);
+      }
       this.updateSelectionUI();
     });
     row.addEventListener("click", (event) => {
       if (event.target.closest("input")) return;
       const entries = [...this._loadedEntries.values()];
       const index = Math.max(0, entries.findIndex((item) => item.word === entry.word && item.filePath === entry.filePath));
+      const paged = this.termTotal > 50000;
+      const query = this.query.trim();
+      const options = { limit: this.pageSize, order: this.sortOrder, sort: this.sortMode, filter: this._termsFilter };
+      let cursor = this._termsCursor;
       new __NdwTermDetailModal(this.app, entry, this.leaf, {
         entries,
         index,
-        getEntries: () => [...this._loadedEntries.values()],
-        loadMore: () => this.appendPage()
+        getEntries: paged ? null : () => [...this._loadedEntries.values()],
+        loadMore: paged ? async () => {
+          if (!cursor) return;
+          const more = query
+            ? await this.termIndex.searchPage({ ...options, cursor, q: query, titleOnly: true })
+            : await this.termIndex.scanPage({ ...options, cursor });
+          cursor = more.nextCursor;
+          entries.push(...more.items);
+        } : () => this.appendPage()
       }).open();
     });
     const main = row.createDiv({ cls: "ndw-term-main" });
@@ -21260,6 +21358,14 @@ function __ndw_cardStateApp() {
   return window.__ndwCardStateApp || window.app || null;
 }
 
+function __ndw_fencedJsonPayload(raw) {
+  const opening = /^\x60{3}(?:json)?[ \t]*\r?\n/imu.exec(raw);
+  if (!opening) return null;
+  const start = opening.index + opening[0].length;
+  const closing = raw.indexOf("\n\x60\x60\x60", start);
+  return closing < 0 ? null : raw.slice(start, closing);
+}
+
 async function __ndw_loadCardState(app = __ndw_cardStateApp(), force = false) {
   if (__ndwCardStateCache && !force) return __ndwCardStateCache;
   const local = __ndw_normalizeCardState(__ndw_localCardState());
@@ -21275,8 +21381,7 @@ async function __ndw_loadCardState(app = __ndw_cardStateApp(), force = false) {
       if (raw) break;
     }
     if (raw) {
-      const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
-      const parsed = JSON.parse(fenced ? fenced[1] : raw);
+      const parsed = JSON.parse(__ndw_fencedJsonPayload(raw) ?? raw);
       const remote = __ndw_normalizeCardState(parsed);
       const merged = __ndw_mergeCardStates(remote, __ndw_normalizeCardState(local));
       __ndwCardStateCache = merged;
@@ -21304,6 +21409,7 @@ function __ndw_cardStateMutable() {
   return __ndwCardStateCache;
 }
 
+let __ndwLocalCardStatePayload = null;
 let __ndwCardStateWriting = false;
 let __ndwCardStateWriteAgain = false;
 
@@ -21323,6 +21429,7 @@ async function __ndw_writeCardStateNow() {
       const stateDir = __NDW_CARD_STATE_PATH.split("/").slice(0, -1).join("/");
       if (stateDir && !(await app.vault.adapter.exists(stateDir))) await app.vault.adapter.mkdir(stateDir).catch(() => {});
       const markdown = `# ND 概念卡片状态\n\n> 由 note-definitions-pxm 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(state, null, 2)}\n\`\`\`\n`;
+      __ndwLocalCardStatePayload = markdown;
       await app.vault.adapter.write(__NDW_CARD_STATE_TMP_PATH, markdown);
       try {
         await app.vault.adapter.rename(__NDW_CARD_STATE_TMP_PATH, __NDW_CARD_STATE_PATH);
@@ -21352,16 +21459,18 @@ function __ndw_saveCardStateSoon() {
   }, 250);
 }
 
-function __ndw_persistCardState() {
+function __ndw_persistCardState(...fields) {
   const state = __ndw_cardStateMutable();
-  try {
-    localStorage.setItem(__NDW_CARD_STAR_KEY, JSON.stringify(state.stars));
-    localStorage.setItem(__NDW_CARD_VIEW_KEY, JSON.stringify(state.views));
-    localStorage.setItem(__NDW_REVIEW_KEY, JSON.stringify(state.events));
-    localStorage.setItem(__NDW_CARD_RATING_KEY, JSON.stringify(state.ratings || {}));
-    localStorage.setItem(__NDW_CARD_TOMBSTONE_KEY, JSON.stringify(state.starTombstones || {}));
-    localStorage.setItem(__NDW_TERM_TIMES_KEY, JSON.stringify(state.termTimes || {}));
-  } catch {}
+  const keys = {
+    stars: __NDW_CARD_STAR_KEY, views: __NDW_CARD_VIEW_KEY,
+    events: __NDW_REVIEW_KEY, ratings: __NDW_CARD_RATING_KEY,
+    starTombstones: __NDW_CARD_TOMBSTONE_KEY, termTimes: __NDW_TERM_TIMES_KEY
+  };
+  for (const field of fields.length ? fields : Object.keys(keys)) {
+    try {
+      localStorage.setItem(keys[field], JSON.stringify(state[field] || {}));
+    } catch {}
+  }
   __ndw_saveCardStateSoon();
 }
 
@@ -21546,15 +21655,21 @@ function __ndw_cardRatings() {
   return __ndw_cardStateMutable().ratings || {};
 }
 
+let __ndwScoreEvents = null;
+let __ndwScoreCache = {};
+
 function __ndw_cardScores() {
+  const source = __ndw_reviewEvents();
+  if (source === __ndwScoreEvents) return __ndwScoreCache;
   const scores = {};
-  const events = [...__ndw_reviewEvents()].sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+  const events = source.filter((event) => event.type === "familiar" || event.type === "unfamiliar").sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
   for (const event of events) {
-    if (event.type !== "familiar" && event.type !== "unfamiliar") continue;
     const key = __ndw_cardKey(event.word);
     const score = Number(scores[key]) || 0;
     scores[key] = event.type === "unfamiliar" ? Math.min(10, score + 1) : Math.max(0, score - 1);
   }
+  __ndwScoreEvents = source;
+  __ndwScoreCache = scores;
   return scores;
 }
 
@@ -21569,7 +21684,7 @@ function __ndw_toggleCardStar(word) {
     state.stars[key] = now;
     delete state.starTombstones[key];
   }
-  __ndw_persistCardState();
+  __ndw_persistCardState("stars", "starTombstones");
   return Boolean(state.stars[key]);
 }
 
@@ -21578,7 +21693,6 @@ function __ndw_recordCardView(word) {
   const views = __ndw_cardViews();
   const current = views[key] || {};
   views[key] = { count: (Number(current.count) || 0) + 1, last: Date.now() };
-  __ndw_persistCardState();
 }
 
 const __NDW_REVIEW_KEY = "ndw-concept-card-review-events-v1";
@@ -21590,12 +21704,19 @@ function __ndw_reviewEvents() {
 function __ndw_recordReviewEvent(word, type) {
   const state = __ndw_cardStateMutable();
   const at = Date.now();
-  state.events.push({ word, type, at, device: __ndw_deviceId() });
-  state.events = state.events.slice(-20000);
+  const previous = state.events;
+  const oldest = previous.length >= 20000 ? previous[0] : null;
+  previous.push({ word, type, at, device: __ndw_deviceId() });
+  if (oldest) state.events = previous.slice(-20000);
+  if (__ndwScoreEvents === previous) {
+    if (type !== "view" || (oldest && oldest.type !== "view")) __ndwScoreEvents = null;
+    else __ndwScoreEvents = state.events;
+  }
   if (type === "familiar" || type === "unfamiliar") {
     state.ratings[__ndw_cardKey(word)] = { type, at };
   }
-  __ndw_persistCardState();
+  if (type === "view") __ndw_persistCardState("events", "views");
+  else __ndw_persistCardState("events", "ratings");
 }
 
 function __ndw_recordReviewView(word) {
@@ -21704,9 +21825,6 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     const next = actions.createEl("button", { text: "下一条" });
     next.addEventListener("click", () => this.move(1));
     this.render();
-    window.setTimeout(() => {
-      if (this.cardEl?.isConnected) this.render();
-    }, 60);
   }
 
   setPaneVisible(visible) {
@@ -21791,6 +21909,11 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     this.onReviewClose?.();
   }
 
+  currentEntry() {
+    const entry = this.entries[this.index];
+    return entry && this.passageDeck ? __ndw_passageEntry(this.passageDeck.cards.get(entry.id) || entry) : entry;
+  }
+
   render() {
     if (!this.entries.length) {
       this.cardEl.setText("没有可复习的卡片。");
@@ -21798,7 +21921,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
       return;
     }
     this.index = Math.max(0, Math.min(this.entries.length - 1, this.index));
-    const entry = this.entries[this.index];
+    const entry = this.currentEntry();
     this.coreControl?.update(entry);
     const entryKey = this.keyFor(entry);
     this.seen.add(entryKey);
@@ -21912,7 +22035,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   openEdit() {
-    const entry = this.entries[this.index];
+    const entry = this.currentEntry();
     if (!entry || this.editModalOpen) return;
     if (!this.passageDeck && (entry.source === "note" || (entry.notePath && entry.notePath !== entry.filePath))) {
       void this.jumpToNoteSource(entry);
@@ -21927,7 +22050,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     if (this.passageDeck) {
       __ndw_editPassageCard(this.app, this.passageDeck, entry, (saved) => {
         this.entries = saved
-          ? this.entries.map((item) => item.id === entry.id ? __ndw_passageEntry(saved) : item)
+          ? this.entries.map((item) => item.id === entry.id ? saved : item)
           : this.entries.filter((item) => item.id !== entry.id);
       }, () => {
         this.editModalOpen = false;
@@ -21958,11 +22081,11 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   async toggleStar() {
-    const entry = this.entries[this.index];
+    const entry = this.currentEntry();
     if (!entry) return;
     try {
       const active = this.passageDeck ? await this.passageDeck.toggleStar(entry.id) : __ndw_toggleCardStar(entry.word);
-      if (this.entries[this.index] === entry) this.starEl.classList.toggle("is-starred", active);
+      if (this.keyFor(this.entries[this.index] || {}) === this.keyFor(entry)) this.starEl.classList.toggle("is-starred", active);
     } catch (error) {
       __ndw_passageSaveError(error);
     }
@@ -21973,7 +22096,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
   }
 
   async rate(type) {
-    const entry = this.entries[this.index];
+    const entry = this.currentEntry();
     if (!entry) return;
     const key = this.keyFor(entry);
     if (this.ratedKeys.has(key)) {
@@ -22320,6 +22443,8 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     this._renderedCount = 0;
     this._pageSize = 48;
     this._cardCursor = null;
+    this._pageCursors = [null];
+    this._cardPage = 0;
     this._cardLoading = false;
     this._cardTotal = 0;
     this._hasMoreCards = true;
@@ -22400,7 +22525,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     this.startStateWatcher();
     this.refreshRef = this.app.workspace.on("note-definitions-changed", this.refresh);
     this.windowFocusHandler = () => {
-      if (this.contentEl?.isConnected) void this.refresh();
+      if (this.contentEl?.isConnected) void this.refresh(false);
     };
     window.addEventListener("focus", this.windowFocusHandler);
   }
@@ -22408,6 +22533,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
   async onClose() {
     this._moreObserver?.disconnect();
     this._moreObserver = null;
+    this._cardRequest?.abort();
     if (this._scrollBound) {
       this.contentEl.removeEventListener("scroll", this._onCardsScroll);
       this._scrollBound = false;
@@ -22438,9 +22564,9 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
         if (!(await adapter.exists(__NDW_CARD_STATE_PATH))) return;
         const raw = await adapter.read(__NDW_CARD_STATE_PATH);
         if (raw === this.lastStateText) return;
-        await __ndw_loadCardState(this.app, true);
+        if (raw !== __ndwLocalCardStatePayload) await __ndw_loadCardState(this.app, true);
         this.lastStateText = raw;
-        if (this.contentEl?.isConnected) this.renderCards();
+        if (this.contentEl?.isConnected) this.refreshCardState();
       } catch (error) {
         console.warn("[note-definitions] card state poll failed", error);
       }
@@ -22456,15 +22582,42 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     void this.stateCheck();
   }
 
-  refresh() {
+  refreshCardState() {
+    const stars = __ndw_cardStars();
+    const views = __ndw_cardViews();
+    const scores = __ndw_cardScores();
+    for (const [index, entry] of this.currentList.entries()) {
+      const card = this.gridEl?.children[index];
+      if (!card) continue;
+      const key = __ndw_cardKey(entry.word);
+      const star = card.querySelector(":scope > .ndw-card-star");
+      const active = Boolean(stars[key]);
+      if (star.classList.contains("is-starred") !== active) {
+        star.classList.toggle("is-starred", active);
+        star.setAttr("aria-label", active ? "取消星标" : "星标收藏");
+      }
+      const status = card.querySelector(":scope > .ndw-card-footer > .ndw-card-status");
+      const label = this.cardStatusLabel(key, views, scores);
+      if (status.textContent !== label) status.setText(label);
+    }
+    // Only modes that depend on review state need to query the list again.
+    if (this.sortMode === "lastViewed" || ["starred", "seenDays", "unviewed", "unfamiliar"].includes(this.filterMode)) {
+      if (this.reviewModal) this.refreshAfterReview = true;
+      else void this.renderCards();
+    }
+  }
+
+  refresh(rebuild = true) {
+    if (rebuild === false && this.termIndex?.__ready) return;
     if (!this.termIndex) return;
     if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
     this.refreshTimer = window.setTimeout(async () => {
       this.refreshTimer = null;
       if (!this.contentEl?.isConnected) return;
       if (this.termIndex) {
-        this.termIndex.__ready = null;
-        await this.termIndex.build(String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, ""));
+        const folder = String(window.NoteDefinition?.settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, "");
+        if (!this.termIndex.__ready) this.termIndex.__ready = this.termIndex.build(folder);
+        await this.termIndex.__ready;
         this._cardTotal = await this.termIndex.count();
       }
       this.show();
@@ -22592,8 +22745,14 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     this.countEl = toolbar.createSpan({ cls: "ndw-count" });
     this.gridEl = this.contentEl.createDiv({ cls: "ndw-cards-grid" });
     this.emptyEl = this.contentEl.createDiv({ cls: "ndw-hint ndw-cards-empty" });
-    this.moreEl = this.contentEl.createEl("button", { cls: "ndw-cards-more", text: "加载更多" });
-    this.moreEl.addEventListener("click", () => this._renderNextBatch());
+    const paging = this.contentEl.createDiv({ cls: "ndw-cards-paging" });
+    this.previousCardsEl = paging.createEl("button", { text: "上一页" });
+    this.previousCardsEl.addEventListener("click", () => this._changePage(-1));
+    this.moreEl = paging.createEl("button", { text: "加载更多" });
+    this.moreEl.addEventListener("click", () => {
+      if (this._cardTotal > 50000) this._changePage(1);
+      else this._renderNextBatch();
+    });
     this._moreSentinel = this.contentEl.createDiv({ cls: "ndw-cards-sentinel" });
     this._moreObserver?.disconnect();
     if (typeof IntersectionObserver !== "undefined") {
@@ -22609,7 +22768,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     if (!this.termIndex) return { items: [], nextCursor: null };
     const stars = __ndw_cardStars();
     const views = __ndw_cardViews();
-    const scores = __ndw_cardScores();
+    const scores = this.reviewScope === "unfamiliar" ? __ndw_cardScores() : {};
     const cutoff = Date.now() - 7 * 86400000;
     const filter = (entry) => {
       const key = __ndw_cardKey(entry.word);
@@ -22620,7 +22779,8 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       if (this.reviewScope === "unfamiliar") return Number(scores[key] || 0) > 0;
       return true;
     };
-    const page = await this.termIndex.scanPage({ limit: 100, cursor, order: "desc", filter });
+    const unfiltered = this.reviewScope === "all" || this.reviewScope === "random";
+    const page = await this.termIndex.scanPage({ limit: 100, cursor, order: "desc", filter: unfiltered ? null : filter });
     if (this.reviewScope === "random") {
       for (let i = page.items.length - 1; i > 0; i -= 1) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -22638,6 +22798,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
   }
 
   async openDefaultReview(silent = false) {
+    if (this.reviewModal) return;
     if ((this._cardTotal > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true) && this.reviewScope === "random") {
       this.reviewScope = "all";
       new __ndw_obsidian.Notice("词条超过 5 万，随机复习已关闭，已切换到全部词条。", 6000);
@@ -22648,9 +22809,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       return;
     }
     let cursor = page.nextCursor;
-    const modal = new __NdwCardReviewModal(this.app, page.items, 0, {
-      noRepeat: this.noRepeat,
-      ownerLeaf: this.leaf,
+    this.openReview(page.items, 0, {
       loadMore: async () => {
         if (!cursor) return [];
         const next = await this.queryReviewPage(cursor);
@@ -22658,115 +22817,116 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
         return next.items;
       }
     });
-    modal.open();
   }
 
-  _cardFilter(stars, views, scores, query, cutoff) {
+  openReview(entries, index, options = {}) {
+    if (this.reviewModal) return;
+    this.reviewModal = new __NdwCardReviewModal(this.app, entries, index, {
+      ...options,
+      noRepeat: this.noRepeat,
+      ownerLeaf: this.leaf,
+      onReviewClose: () => {
+        this.reviewModal = null;
+        if (this.refreshAfterReview) {
+          this.refreshAfterReview = false;
+          if (this.contentEl?.isConnected) void this.renderCards();
+        }
+      }
+    });
+    this.reviewModal.open();
+  }
+
+  _cardFilter(stars, views, scores, cutoff) {
+    const mode = this.filterMode;
+    if (mode === "all") return null;
     return (entry) => {
+      if (mode === "addedDays") return Number(entry.createdAt) >= cutoff;
       const key = __ndw_cardKey(entry.word);
-      const view = views[key] || {};
-      const lastViewed = Number(view.last) || 0;
-      if (this.filterMode === "starred" && !stars[key]) return false;
-      if (this.filterMode === "addedDays" && (!entry.createdAt || entry.createdAt < cutoff)) return false;
-      if (this.filterMode === "seenDays" && (!lastViewed || lastViewed < cutoff)) return false;
-      if (this.filterMode === "unviewed" && lastViewed >= cutoff) return false;
-      if (this.filterMode === "unfamiliar" && (Number(scores[key]) || 0) <= 0) return false;
-      if (!query) return true;
-      return `${entry.word} ${(entry.aliases || []).join(" ")} ${entry.definition}`.toLowerCase().includes(query);
+      if (mode === "starred") return Boolean(stars[key]);
+      if (mode === "unfamiliar") return (Number(scores[key]) || 0) > 0;
+      const lastViewed = Number(views[key]?.last) || 0;
+      return mode === "seenDays" ? lastViewed >= cutoff : lastViewed < cutoff;
     };
   }
 
-  async renderCards(reset = true) {
+  async renderCards(reset = true, pageIndex = 0) {
     if (!this.gridEl || !this.termIndex) return;
     if (this._cardLoading) {
-      this._cardRenderAgain = true;
+      if (reset) {
+        this._cardRenderAgain = true;
+        this._cardRequest?.abort();
+      }
       return;
     }
     const generation = this._cardViewGeneration;
+    const controller = this._cardRequest = new AbortController();
     this._cardLoading = true;
     try {
-      if (reset) {
-        this._cardCursor = null;
-        this._hasMoreCards = true;
-        this.currentList = [];
-        this.gridEl.empty();
-        this.countEl?.setText(`${this._cardTotal} 张`);
-      }
+      if (reset && pageIndex === 0) this._pageCursors = [null];
       const stars = __ndw_cardStars();
       const views = __ndw_cardViews();
-      const scores = __ndw_cardScores();
+      const scores = this.filterMode === "unfamiliar" ? __ndw_cardScores() : {};
       const query = this.query.trim().toLowerCase();
+      const titleOnly = this._cardTotal > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true;
       const cutoff = Date.now() - Math.max(1, this.days) * 86400000;
-      const filter = this._cardFilter(stars, views, scores, query, cutoff);
-      if (!["recent", "lastViewed", "name"].includes(this.sortMode)) {
-        this.sortMode = "recent";
-        this.sortOrder = "desc";
-        this._updateSortButton?.();
-      }
+      const filter = this._cardFilter(stars, views, scores, cutoff);
+      const options = {
+        limit: this._pageSize,
+        cursor: reset ? this._pageCursors[pageIndex] : this._cardCursor,
+        order: this.sortOrder,
+        sort: this.sortMode,
+        filter,
+        signal: controller.signal
+      };
       let page;
       if (query) {
-        if (this._cardTotal > 50000 || window.NoteDefinition?.settings?.highPerformanceMode === true) {
-          if (!this._largeSearchNoticeShown) {
-            this._largeSearchNoticeShown = true;
-            new __ndw_obsidian.Notice("词条超过 5 万，已关闭定义正文搜索；当前只搜索词条名和别名。", 6000);
-          }
-          const rows = await this.termIndex.query({ q: query, limit: 5000 });
-          const matches = rows.filter(filter);
-          const offset = this.currentList.length;
-          page = { items: matches.slice(offset, offset + this._pageSize), nextCursor: null };
-          this._hasMoreCards = offset + page.items.length < matches.length;
-          this._cardCursor = null;
-        } else {
-          page = await this.termIndex.searchPage({
-            q: query,
-            limit: this._pageSize,
-            cursor: reset ? null : this._cardCursor,
-            order: this.sortOrder === "asc" ? "asc" : "desc",
-            filter
-          });
-          this._cardCursor = page.nextCursor;
-          this._hasMoreCards = Boolean(page.nextCursor);
+        if (titleOnly && !this._largeSearchNoticeShown) {
+          this._largeSearchNoticeShown = true;
+          new __ndw_obsidian.Notice("大规模词库使用词条名称和别名搜索。", 6000);
         }
-      } else if (this.sortMode === "recent" || this.sortMode === "name") {
-        page = await this.termIndex.scanPage({
-          limit: this._pageSize,
-          cursor: reset ? null : this._cardCursor,
-          order: this.sortOrder === "asc" ? "asc" : "desc",
-          filter
-        });
-        this._cardCursor = page.nextCursor;
-        this._hasMoreCards = Boolean(page.nextCursor);
+        page = await this.termIndex.searchPage({ ...options, q: query, titleOnly });
       } else if (this.sortMode === "lastViewed") {
-        const keys = Object.keys(views)
-          .filter((key) => Number(views[key]?.last) > 0)
-          .sort((a, b) => (Number(views[b]?.last) || 0) - (Number(views[a]?.last) || 0))
-          .slice(0, 30);
-        const rows = await this.termIndex.getMany(keys);
-        const matches = rows.filter(filter);
+        const keys = [];
+        for (const key in views) {
+          if (!Object.hasOwn(views, key)) continue;
+          const lastViewed = Number(views[key]?.last) || 0;
+          if (lastViewed <= (keys.length < 30 ? 0 : keys.at(-1).lastViewed)) continue;
+          const index = keys.findIndex((item) => item.lastViewed < lastViewed);
+          keys.splice(index === -1 ? keys.length : index, 0, { key, lastViewed });
+          if (keys.length > 30) keys.pop();
+        }
+        const rows = await this.termIndex.getMany(keys.map(({ key }) => key));
+        const matches = filter ? rows.filter(filter) : rows;
         const dir = this.sortOrder === "asc" ? 1 : -1;
         matches.sort((a, b) => {
           const ka = __ndw_cardKey(a.word), kb = __ndw_cardKey(b.word);
           return dir * ((views[ka]?.last || 0) - (views[kb]?.last || 0));
         });
         page = { items: matches, nextCursor: null };
-        this._hasMoreCards = false;
       } else {
-        page = await this.termIndex.scanPage({
-          limit: this._pageSize,
-          cursor: reset ? null : this._cardCursor,
-          order: this.sortOrder === "asc" ? "asc" : "desc",
-          filter
-        });
-        this._cardCursor = page.nextCursor;
-        this._hasMoreCards = Boolean(page.nextCursor);
+        page = await this.termIndex.scanPage(options);
       }
-      if (generation !== this._cardViewGeneration || !this.gridEl?.isConnected) return;
+      if (controller.signal.aborted || generation !== this._cardViewGeneration || !this.gridEl?.isConnected) return;
+      this._cardCursor = page.nextCursor;
+      this._hasMoreCards = Boolean(page.nextCursor);
+      this.cardPageQuery = { ...options, signal: undefined, query, titleOnly };
+      if (reset) {
+        this._cardPage = pageIndex;
+        this._pageCursors[pageIndex + 1] = page.nextCursor;
+        this.currentList = [];
+        this.gridEl.empty();
+      }
+      // A state sync may have completed while the index query was pending.
+      const displayStars = __ndw_cardStars();
+      const displayViews = __ndw_cardViews();
+      const displayScores = __ndw_cardScores();
       for (const entry of page.items) {
         this.currentList.push(entry);
-        this.gridEl.appendChild(this.makeCard(entry, stars, views, scores, this.gridEl));
+        this.makeCard(entry, displayStars, displayViews, displayScores);
       }
       this.countEl?.setText(`${this._cardTotal} 张`);
       this._updateMoreButton(this._hasMoreCards);
+      this.emptyEl.setText(this.currentList.length ? "" : "没有匹配的卡片");
     } finally {
       this._cardLoading = false;
       if (this._cardRenderAgain) {
@@ -22777,19 +22937,33 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
   }
 
   _renderNextBatch() {
-    if (!this._hasMoreCards) return;
+    if (!this._hasMoreCards || this._cardTotal > 50000) return;
     return this.renderCards(false);
+  }
+
+  _changePage(direction) {
+    const next = this._cardPage + direction;
+    if (this._cardLoading || next < 0 || (direction > 0 && !this._hasMoreCards)) return;
+    void this.renderCards(true, next).then(() => { this.contentEl.scrollTop = 0; });
   }
 
   _updateMoreButton(hasMore) {
     if (!this.moreEl) return;
     this.moreEl.hidden = !hasMore;
-    this.moreEl.setText(hasMore ? "加载更多" : "");
+    const paged = this._cardTotal > 50000;
+    this.previousCardsEl.hidden = !paged || this._cardPage === 0;
+    this.moreEl.setText(paged ? "下一页" : "加载更多");
   }
 
-  makeCard(entry, stars, views, scores = {}, parent = this.gridEl) {
+  cardStatusLabel(key, views, scores) {
+    const count = Number(views[key]?.count) || 0;
+    const score = Number(scores[key]) || 0;
+    return `不熟 ${score}/10 · 浏览 ${count}`;
+  }
+
+  makeCard(entry, stars, views, scores) {
     const key = __ndw_cardKey(entry.word);
-    const card = parent.createDiv({ cls: "ndw-concept-card" });
+    const card = this.gridEl.createDiv({ cls: "ndw-concept-card" });
     const star = card.createEl("button", {
       cls: `ndw-card-star${stars[key] ? " is-starred" : ""}`,
       attr: { "aria-label": stars[key] ? "取消星标" : "星标收藏" }
@@ -22799,6 +22973,7 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
       event.stopPropagation();
       const active = __ndw_toggleCardStar(entry.word);
       star.classList.toggle("is-starred", active);
+      star.setAttr("aria-label", active ? "取消星标" : "星标收藏");
       if (this.filterMode === "starred") this.renderCards();
     });
     card.createDiv({ cls: "ndw-card-word", text: entry.word });
@@ -22810,12 +22985,25 @@ class __NdwConceptCardsView extends __ndw_obsidian.ItemView {
     }
     const footer = card.createDiv({ cls: "ndw-card-footer" });
     footer.createSpan({ text: entry.createdAt ? new Date(entry.createdAt).toLocaleDateString("zh-CN") : "时间未知" });
-    const count = Number(views[key]?.count) || 0;
-    const score = Number(scores[key]) || 0;
-    footer.createSpan({ text: `不熟 ${score}/10 · 浏览 ${count}` });
+    footer.createSpan({ cls: "ndw-card-status", text: this.cardStatusLabel(key, views, scores) });
     card.addEventListener("click", () => {
       const index = this.currentList.findIndex((item) => __ndw_cardKey(item.word) === key);
-      new __NdwCardReviewModal(this.app, this.currentList, Math.max(0, index), { noRepeat: this.noRepeat, ownerLeaf: this.leaf }).open();
+      if (this._cardTotal <= 50000) {
+        this.openReview(this.currentList, Math.max(0, index));
+        return;
+      }
+      const { query, titleOnly, ...options } = this.cardPageQuery;
+      let cursor = this._cardCursor;
+      this.openReview([...this.currentList], Math.max(0, index), {
+        loadMore: async () => {
+          if (!cursor) return [];
+          const more = query
+            ? await this.termIndex.searchPage({ ...options, cursor, q: query, titleOnly })
+            : await this.termIndex.scanPage({ ...options, cursor });
+          cursor = more.nextCursor;
+          return more.items;
+        }
+      });
     });
     return card;
   }
@@ -22827,7 +23015,7 @@ async function __ndw_openConceptCardsView(app) {
   if (existing.length) {
     await workspace.revealLeaf(existing[0]);
     const view = existing[0].view;
-    void view?.refresh?.();
+    void view?.refresh?.(false);
     if (view?.autoReview) {
       window.setTimeout(() => {
         if (view.contentEl?.isConnected && workspace.activeLeaf === existing[0] && !document.querySelector(".ndw-review-container:not(.ndw-tab-modal-hidden) .ndw-review-modal")) view.openDefaultReview(true);
@@ -22854,7 +23042,7 @@ class __NdwPassageDeck {
   constructor(app, deviceId = __ndw_deviceId()) {
     this.app = app;
     this.adapter = app.vault.adapter;
-    this.path = `${__NDW_PASSAGE_PREFIX}${deviceId.replace(/[^\w.-]/gu, "-")}.md`;
+    this.device = deviceId.replace(/[^\w.-]/gu, "-");
     this.journals = new Map();
     this.cards = new Map();
     this.cardRevisions = new Map();
@@ -22870,9 +23058,9 @@ class __NdwPassageDeck {
 
   async load(path) {
     const raw = await this.adapter.read(path);
-    const payload = /^\x60{3}json\r?\n([\s\S]+?)^\x60{3}[ \t]*$/mu.exec(raw);
+    const payload = __ndw_fencedJsonPayload(raw);
     if (!payload) throw new Error("段落卡片同步文件格式无效");
-    const state = JSON.parse(payload[1]);
+    const state = JSON.parse(payload);
     if (state.version !== 1 || !Array.isArray(state.cards) || !Array.isArray(state.events) || !Array.isArray(state.stars))
       throw new Error("段落卡片同步文件版本或数据无效");
     return state;
@@ -22881,50 +23069,95 @@ class __NdwPassageDeck {
   refresh() {
     if (this.refreshPending) return this.refreshPending;
     this.refreshPending = this.enqueue(async () => {
-      if (!(await this.adapter.exists(__NDW_PASSAGE_FOLDER))) return;
-      const { files } = await this.adapter.list(__NDW_PASSAGE_FOLDER);
+      const { files } = await this.adapter.exists(__NDW_PASSAGE_FOLDER)
+        ? await this.adapter.list(__NDW_PASSAGE_FOLDER) : { files: [] };
       const paths = files.filter((path) => path.startsWith(__NDW_PASSAGE_PREFIX) && path.endsWith(".md")).sort();
       const current = new Map();
+      const updated = [];
       let changed = paths.length !== this.journals.size;
-      for (const path of paths) {
-        const stat = await this.adapter.stat(path);
-        if (!stat) continue;
-        const stamp = `${stat.mtime}:${stat.size}`;
-        const previous = this.journals.get(path);
-        if (previous?.stamp === stamp) {
-          current.set(path, previous);
-          continue;
-        }
-        try {
-          current.set(path, { stamp, state: await this.load(path) });
-          changed = true;
-        } catch (error) {
-          if (previous) current.set(path, previous);
-          console.warn("[note-definitions] paragraph card sync read failed", path, error);
+      for (let offset = 0; offset < paths.length; offset += 32) {
+        await Promise.all(paths.slice(offset, offset + 32).map(async (path) => {
+          const stat = await this.adapter.stat(path);
+          if (!stat) return;
+          const stamp = `${stat.mtime}:${stat.size}`;
+          const previous = this.journals.get(path);
+          if (previous?.stamp === stamp) {
+            current.set(path, previous);
+            return;
+          }
+          try {
+            current.set(path, { stamp, state: await this.load(path) });
+            updated.push(path);
+            changed = true;
+          } catch (error) {
+            if (previous) current.set(path, previous);
+            console.warn("[note-definitions] paragraph card sync read failed", path, error);
+          }
+        }));
+      }
+      if (current.size !== this.journals.size) changed = true;
+      if (changed) {
+        const events = this.loaded && [...this.journals.keys()].every((path) => current.has(path))
+          ? this.getAppendedReviews(current, updated) : null;
+        this.journals = current;
+        if (!events) await this.rebuild();
+        else {
+          for (const event of events) this.recordReviewSummary(event);
+          if (events.length) this.app.workspace.trigger(__NDW_PASSAGE_CHANGED, [...new Set(events.map(({ id }) => id))]);
         }
       }
-      if (!changed) return;
-      this.journals = current;
-      this.rebuild();
+      this.loaded = true;
     }).finally(() => { this.refreshPending = null; });
     return this.refreshPending;
   }
 
-  rebuild() {
+  getAppendedReviews(journals, paths) {
+    const appended = [];
+    for (const path of paths) {
+      // Older device files may be very large and may replace or truncate their history.
+      if (!/-shard-[0-9a-f]{2}\.md$/u.test(path)) return null;
+      const previous = this.journals.get(path)?.state || { cards: [], stars: [], events: [] };
+      const next = journals.get(path).state;
+      if (JSON.stringify(previous.cards) !== JSON.stringify(next.cards) ||
+          JSON.stringify(previous.stars) !== JSON.stringify(next.stars) ||
+          previous.events.length > next.events.length) return null;
+      for (const [index, event] of previous.events.entries()) {
+        const other = next.events[index];
+        if (event.id !== other?.id || event.type !== other.type || event.at !== other.at) return null;
+      }
+      for (let i = previous.events.length; i < next.events.length; i++) appended.push(next.events[i]);
+    }
+    appended.sort((a, b) => a.at - b.at);
+    const last = new Map();
+    for (const { id, at } of appended) {
+      if (!id || !(at > (last.get(id) || this.summaries.get(id)?.lastEventAt || 0))) return null;
+      last.set(id, at);
+    }
+    return appended;
+  }
+
+  async rebuild() {
     const cards = new Map();
+    const activeCards = new Map();
     const summaries = new Map();
     const summary = (id) => {
       if (!summaries.has(id)) summaries.set(id, { count: 0, score: 0, last: 0, lastEventAt: 0, rating: "", starred: false, starredAt: 0 });
       return summaries.get(id);
     };
     const events = [];
+    let processed = 0;
     for (const path of [...this.journals.keys()].sort()) {
       const { state } = this.journals.get(path);
       for (const card of state.cards) {
+        if (++processed % 4096 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         if (!card?.id || (!card.deleted && (!card.prompt || typeof card.body !== "string"))) continue;
         const previous = cards.get(card.id);
         if (!previous || card.updatedAt > previous.updatedAt ||
-          (card.updatedAt === previous.updatedAt && (card.deleted || !previous.deleted))) cards.set(card.id, card);
+          (card.updatedAt === previous.updatedAt && (card.deleted || !previous.deleted))) {
+          cards.set(card.id, card);
+          if (card.deleted) activeCards.delete(card.id);
+          else activeCards.set(card.id, card);
+        }
       }
       for (const star of state.stars) {
         if (!star?.id) continue;
@@ -22934,84 +23167,142 @@ class __NdwPassageDeck {
       for (const event of state.events) if (event?.id && event.at) events.push(event);
     }
     for (const event of events.sort((a, b) => a.at - b.at)) {
-      const item = summary(event.id);
-      item.lastEventAt = event.at;
-      if (event.type === "view") {
-        item.count++;
-        item.last = event.at;
-      } else {
-        item.score = Math.max(0, item.score + (event.type === "unfamiliar" ? 1 : -1));
-        item.rating = event.type;
-      }
+      if (++processed % 4096 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      this.applyReview(summary(event.id), event);
     }
     this.cardRevisions = cards;
-    this.cards = new Map([...cards].filter(([, card]) => !card.deleted));
+    this.cards = activeCards;
+    this.recentCards = null;
     this.summaries = summaries;
     this.app.workspace.trigger(__NDW_PASSAGE_CHANGED);
+  }
+
+  orderedCards() {
+    if (!this.recentCards) this.recentCards = [...this.cards.values()].sort((a, b) => b.createdAt - a.createdAt);
+    return this.recentCards;
   }
 
   summary(id) {
     return this.summaries.get(id) || { count: 0, score: 0, last: 0, rating: "", starred: false };
   }
 
-  change(update) {
+  applyReview(summary, event) {
+    summary.lastEventAt = event.at;
+    if (event.type === "view") {
+      summary.count++;
+      summary.last = event.at;
+    } else {
+      summary.score = Math.max(0, summary.score + (event.type === "unfamiliar" ? 1 : -1));
+      summary.rating = event.type;
+    }
+  }
+
+  shardPath(id) {
+    let hash = 2166136261;
+    for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+    const bucket = (hash >>> 0) % 256;
+    return `${__NDW_PASSAGE_PREFIX}${this.device}-shard-${bucket.toString(16).padStart(2, "0")}.md`;
+  }
+
+  async change(id, update, apply) {
+    if (!this.loaded) await this.refresh();
     return this.enqueue(async () => {
       if (!(await this.adapter.exists(__NDW_PASSAGE_FOLDER)))
         await this.adapter.mkdir(__NDW_PASSAGE_FOLDER);
-      const state = await this.adapter.exists(this.path)
-        ? await this.load(this.path)
-        : { version: 1, cards: [], events: [], stars: [] };
+      const path = this.shardPath(id);
+      const previous = this.journals.get(path);
+      const stat = await this.adapter.stat(path);
+      const stamp = stat ? `${stat.mtime}:${stat.size}` : null;
+      let current = previous?.state;
+      const diverged = stamp !== (previous?.stamp || null);
+      if (diverged) current = stamp ? await this.load(path) : null;
+      // Merge a changed shard before calculating timestamps and applying a local edit.
+      if (diverged) {
+        if (current) this.journals.set(path, { stamp, state: current });
+        else this.journals.delete(path);
+        await this.rebuild();
+      }
+      const state = {
+        version: 1, cards: [...(current?.cards || [])],
+        events: [...(current?.events || [])], stars: [...(current?.stars || [])]
+      };
       const result = update(state);
-      const raw = `# ND 段落卡片同步数据\n\n\x60\x60\x60json\n${JSON.stringify(state, null, 2)}\n\x60\x60\x60\n`;
-      await this.adapter.write(this.path, raw);
-      const stat = await this.adapter.stat(this.path).catch(() => null);
-      this.journals.set(this.path, { stamp: stat && `${stat.mtime}:${stat.size}`, state });
-      this.rebuild();
+      const raw = `# ND 段落卡片同步数据\n\n\x60\x60\x60json\n${JSON.stringify(state)}\n\x60\x60\x60\n`;
+      await this.adapter.write(path, raw);
+      const saved = await this.adapter.stat(path).catch(() => null);
+      this.journals.set(path, { stamp: saved && `${saved.mtime}:${saved.size}`, state });
+      apply(result);
       return result;
     });
   }
 
-  save(card) {
-    return this.change((state) => {
+  async save(card) {
+    const id = card.id || __ndw_passageId();
+    return this.change(id, (state) => {
       const now = Date.now();
-      const previous = this.cardRevisions.get(card.id);
+      const previous = this.cardRevisions.get(id);
       if (previous?.deleted) throw new Error("这张段落卡片已删除。");
       const record = {
-        ...card,
-        id: card.id || __ndw_passageId(),
+        ...card, id,
         createdAt: card.createdAt || now,
         updatedAt: Math.max(now, (Number(previous?.updatedAt) || 0) + 1)
       };
-      state.cards = state.cards.filter((entry) => entry.id !== record.id);
+      state.cards = state.cards.filter((entry) => entry.id !== id);
       state.cards.push(record);
       return record;
-    });
+    }, (record) => this.applyCardRevision(record));
   }
 
   remove(id) {
-    return this.change((state) => {
+    return this.change(id, (state) => {
       const updatedAt = Math.max(Date.now(), (Number(this.cardRevisions.get(id)?.updatedAt) || 0) + 1);
+      const record = { id, updatedAt, deleted: true };
       state.cards = state.cards.filter((entry) => entry.id !== id);
-      state.cards.push({ id, updatedAt, deleted: true });
-    });
+      state.cards.push(record);
+      return record;
+    }, (record) => this.applyCardRevision(record));
+  }
+
+  applyCardRevision(record) {
+    this.cardRevisions.set(record.id, record);
+    if (record.deleted) this.cards.delete(record.id);
+    else this.cards.set(record.id, record);
+    this.recentCards = null;
+    this.app.workspace.trigger(__NDW_PASSAGE_CHANGED);
   }
 
   review(id, type) {
-    return this.change((state) => {
+    return this.change(id, (state) => {
       const at = Math.max(Date.now(), (this.summary(id).lastEventAt || 0) + 1);
-      state.events.push({ id, type, at });
-      state.events = state.events.slice(-20000);
+      const event = { id, type, at };
+      state.events.push(event);
+      return event;
+    }, (event) => {
+      this.recordReviewSummary(event);
+      this.app.workspace.trigger(__NDW_PASSAGE_CHANGED, [id]);
     });
   }
 
+  recordReviewSummary(event) {
+    const item = { ...this.summary(event.id) };
+    this.applyReview(item, event);
+    this.summaries.set(event.id, item);
+  }
+
   toggleStar(id) {
-    return this.change((state) => {
+    return this.change(id, (state) => {
       const previous = this.summary(id);
       const active = !previous.starred;
       state.stars = state.stars.filter((entry) => entry.id !== id);
-      state.stars.push({ id, active, at: Math.max(Date.now(), (previous.starredAt || 0) + 1) });
-      return active;
-    });
+      const star = { id, active, at: Math.max(Date.now(), (previous.starredAt || 0) + 1) };
+      state.stars.push(star);
+      return star;
+    }, ({ active, at }) => {
+      const item = { ...this.summary(id) };
+      Object.assign(item, { starred: active, starredAt: at });
+      this.summaries.set(id, item);
+      this.app.workspace.trigger(__NDW_PASSAGE_CHANGED, [id]);
+    }).then(({ active }) => active);
   }
 }
 
@@ -23117,7 +23408,9 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     this.query = "";
     this.filter = "all";
     this.sort = "recent";
-    this.limit = 48;
+    this.pageSize = 48;
+    this.page = 0;
+    this.entries = [];
   }
 
   getViewType() { return this.managing ? __NDW_PASSAGE_MANAGE_VIEW : __NDW_PASSAGE_VIEW; }
@@ -23146,7 +23439,8 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     input.addEventListener("input", () => {
       this.query = __ndw_norm(input.value);
       this.focusedCardId = null;
-      this.renderFromStart();
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => this.renderFromStart(), 120);
     });
     const sorts = { recent: "最近添加 ▼", score: "不熟悉优先", unseen: "未浏览优先" };
     const filters = { all: "全部", starred: "星标", unfamiliar: "不熟悉", familiar: "熟悉", unrated: "未标记" };
@@ -23171,8 +23465,20 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     this.countEl = toolbar.createSpan({ cls: "ndw-count" });
     this.gridEl = this.contentEl.createDiv({ cls: "ndw-cards-grid" });
     this.statusEl = this.contentEl.createDiv({ cls: "ndw-hint ndw-cards-empty" });
-    this.registerEvent(this.app.workspace.on(__NDW_PASSAGE_CHANGED, () => {
-      if (!this.reviewModal) this.renderCards();
+    const paging = this.contentEl.createDiv({ cls: "ndw-cards-paging" });
+    this.previousEl = paging.createEl("button", { text: "上一页" });
+    this.pageEl = paging.createSpan();
+    this.nextEl = paging.createEl("button", { text: "下一页" });
+    this.previousEl.addEventListener("click", () => this.showPage(this.page - 1));
+    this.nextEl.addEventListener("click", () => this.showPage(this.page + 1));
+    this.pagingEl = paging;
+    this.registerEvent(this.app.workspace.on(__NDW_PASSAGE_CHANGED, (ids) => {
+      if (ids) {
+        for (const id of ids) this.updateCardState(id);
+        if (this.filter === "all" && this.sort === "recent") return;
+      }
+      if (this.reviewModal || this.detailModal) this.refreshAfterModal = true;
+      else void this.renderCards();
     }));
     const refresh = () => void this.deck.refresh().catch((error) => console.warn("[note-definitions] paragraph card sync failed", error));
     for (const event of ["create", "modify", "delete", "rename"]) {
@@ -23185,46 +23491,82 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     this.statusEl.setText("正在读取段落卡片…");
     try {
       await this.deck.refresh();
-      this.renderCards();
+      if (!this.renderGeneration) await this.renderCards();
     } catch (error) {
       this.statusEl.setText(`读取段落卡片失败：${error?.message || error}`);
     }
   }
 
-  renderFromStart() {
-    this.limit = 48;
-    this.renderCards();
+  onClose() {
+    window.clearTimeout(this.searchTimer);
+    this.renderGeneration = (this.renderGeneration || 0) + 1;
   }
 
-  renderCards() {
-    const summary = (card) => this.deck.summary(card.id);
-    const matchFilter = (card) => {
-      if (this.filter === "all") return true;
-      const state = summary(card);
-      if (this.filter === "starred") return state.starred;
-      if (this.filter === "unrated") return !state.rating;
-      return state.rating === this.filter;
-    };
-    const compare = (a, b) => {
-      if (this.focusedCardId && (a.id === this.focusedCardId || b.id === this.focusedCardId)) {
-        return Number(b.id === this.focusedCardId) - Number(a.id === this.focusedCardId);
+  renderFromStart() {
+    this.page = 0;
+    void this.renderCards();
+  }
+
+  async renderCards() {
+    const generation = this.renderGeneration = (this.renderGeneration || 0) + 1;
+    const { filter, query, sort, focusedCardId } = this;
+    const ordered = this.deck.orderedCards();
+    const focused = focusedCardId && this.deck.cards.get(focusedCardId);
+    let entries = ordered;
+    if (query || filter !== "all" || sort !== "recent" || focused) {
+      entries = focused ? [focused] : [];
+      const sortValue = sort === "score" ? "score" : "count";
+      const sortDirection = sort === "score" ? -1 : 1;
+      const groups = sort === "recent" ? null : new Map();
+      let deadline = performance.now() + 8;
+      let inspected = 0;
+      for (const card of ordered) {
+        if (++inspected % 256 === 0 && performance.now() > deadline) {
+          await new Promise((resolve) => window.setTimeout(resolve, 0));
+          if (generation !== this.renderGeneration) return;
+          deadline = performance.now() + 8;
+        }
+        if (card === focused) continue;
+        const state = this.deck.summaries.get(card.id);
+        const matches = filter === "all" || (filter === "starred" ? state?.starred :
+          filter === "unrated" ? !state?.rating : state?.rating === filter);
+        if (!matches) continue;
+        if (query && !__ndw_norm([card.prompt, card.remarks, ...(card.aliases || []), card.body].join("\n")).includes(query)) continue;
+        if (groups) {
+          const value = state?.[sortValue] || 0;
+          if (!groups.has(value)) groups.set(value, []);
+          groups.get(value).push(card);
+        } else entries.push(card);
       }
-      if (this.sort === "score" && summary(a).score !== summary(b).score) return summary(b).score - summary(a).score;
-      if (this.sort === "unseen" && summary(a).count !== summary(b).count) return summary(a).count - summary(b).count;
-      return b.createdAt - a.createdAt;
-    };
-    this.entries = [...this.deck.cards.values()]
-      .filter((card) => card.id === this.focusedCardId || (matchFilter(card) && (!this.query || __ndw_norm([card.prompt, card.remarks, ...(card.aliases || []), card.body].join("\n")).includes(this.query))))
-      .sort(compare).map(__ndw_passageEntry);
+      if (groups) {
+        const values = [...groups.keys()].sort((a, b) => sortDirection * (a - b));
+        for (const value of values) for (const card of groups.get(value)) entries.push(card);
+      }
+    }
+    if (generation !== this.renderGeneration || !this.gridEl?.isConnected) return;
+    this.entries = entries;
+    this.showPage(this.page, false);
+  }
+
+  showPage(page, scroll = true) {
+    const pages = Math.max(1, Math.ceil(this.entries.length / this.pageSize));
+    this.page = Math.max(0, Math.min(page, pages - 1));
+    if (scroll) this.contentEl.scrollTop = 0;
     if (this.reviewButton) this.reviewButton.disabled = !this.entries.length;
     this.countEl.setText(`${this.entries.length} 张`);
     this.statusEl.setText(this.entries.length ? "" :
-      this.deck.cards.size ? "没有符合条件的卡片。" : "在笔记中选中文字，再使用「涂抹形成ND段落卡片」。");
+      this.deck.cards.size ? "没有符合条件的卡片。" : "在笔记中选中文字，打开「涂抹加入ND」，再选择「形成段落卡片」。");
     this.statusEl.hidden = this.entries.length > 0;
+    this.pagingEl.hidden = pages <= 1;
+    this.pageEl.setText(`${this.page + 1} / ${pages}`);
+    this.previousEl.disabled = this.page === 0;
+    this.nextEl.disabled = this.page + 1 >= pages;
     this.gridEl.empty();
-    this.moreEl?.remove();
-    for (const entry of this.entries.slice(0, this.limit)) {
-      const state = summary(entry);
+    this.visibleCards = new Map();
+    const offset = this.page * this.pageSize;
+    for (const [index, record] of this.entries.slice(offset, offset + this.pageSize).entries()) {
+      const entry = __ndw_passageEntry(record);
+      const state = this.deck.summary(entry.id);
       const card = this.gridEl.createDiv({
         cls: "ndw-concept-card",
         attr: { tabindex: "0", role: "group" }
@@ -23245,49 +23587,65 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
       const footer = card.createDiv({ cls: "ndw-card-footer" });
       const date = entry.createdAt ? new Date(entry.createdAt).toLocaleDateString("zh-CN") : "时间未知";
       footer.createSpan({ text: date, attr: { title: entry.sourceTitle || entry.sourcePath || "" } });
-      footer.createSpan({ text: `不熟 ${state.score}/10 · 浏览 ${state.count}` });
+      const status = footer.createSpan({ text: `不熟 ${state.score}/10 · 浏览 ${state.count}` });
+      this.visibleCards.set(entry.id, { star, status });
       card.addEventListener("click", (event) => {
-        if (!event.target.closest("a, button, input")) this.openCardDetails(entry);
+        if (!event.target.closest("a, button, input")) this.openCardDetails(entry, offset + index);
       });
       card.addEventListener("keydown", (event) => {
         if (event.target !== card || (event.key !== "Enter" && event.key !== " ")) return;
         event.preventDefault();
-        this.openCardDetails(entry);
+        this.openCardDetails(entry, offset + index);
       });
-    }
-    if (this.entries.length > this.limit) {
-      this.moreEl = this.contentEl.createEl("button", { cls: "ndw-cards-more", text: "加载更多" });
-      this.moreEl.addEventListener("click", () => { this.limit += 48; this.renderCards(); });
     }
   }
 
-  focusCard(id) {
+  updateCardState(id) {
+    const visible = this.visibleCards?.get(id);
+    if (!visible) return;
+    const state = this.deck.summary(id);
+    visible.star.classList.toggle("is-starred", state.starred);
+    visible.star.setAttr("aria-label", state.starred ? "取消星标" : "星标收藏");
+    visible.status.setText(`不熟 ${state.score}/10 · 浏览 ${state.count}`);
+  }
+
+  async focusCard(id) {
     this.focusedCardId = id;
-    this.renderCards();
+    this.page = 0;
+    await this.renderCards();
     this.gridEl.firstElementChild?.focus();
   }
 
-  openCardDetails(entry) {
+  openCardDetails(entry, index) {
     if (this.detailModal) return;
     this.detailModal = new __NdwTermDetailModal(this.app, entry, this.leaf, {
       passageDeck: this.deck,
       entries: this.entries,
-      getEntries: () => this.entries,
-      onClose: () => { this.detailModal = null; }
+      index,
+      onClose: () => {
+        this.detailModal = null;
+        this.finishModal();
+      }
     });
     this.detailModal.open();
   }
 
   openReview() {
-    if (this.managing || this.reviewModal || !this.entries?.length) return;
-    this.reviewModal = new __NdwCardReviewModal(this.app, [...this.entries], 0, {
+    if (this.managing || this.reviewModal || !this.entries.length) return;
+    this.reviewModal = new __NdwCardReviewModal(this.app, this.entries, 0, {
       noRepeat: true, ownerLeaf: this.leaf, passageDeck: this.deck,
       onReviewClose: () => {
         this.reviewModal = null;
-        if (this.contentEl.isConnected) this.renderCards();
+        this.finishModal();
       }
     });
     this.reviewModal.open();
+  }
+
+  finishModal() {
+    if (!this.refreshAfterModal) return;
+    this.refreshAfterModal = false;
+    if (this.contentEl.isConnected) void this.renderCards();
   }
 }
 
@@ -23308,7 +23666,7 @@ async function __ndw_openPassageCards(app, { id, review = false } = {}) {
     if (!view.contentEl?.isConnected) return;
     const card = id ? view.deck.cards.get(id) : null;
     if (id && !card) new __ndw_obsidian.Notice("找不到这张段落卡片。");
-    else if (card) view.focusCard(id);
+    else if (card) await view.focusCard(id);
     else if (review) view.openReview();
   } catch (error) {
     new __ndw_obsidian.Notice(`读取段落卡片失败：${error?.message || error}`, 6000);
@@ -23449,7 +23807,8 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     tools.addButton((button) => button.setButtonText("清空").onClick(() => this.setAll(false)));
     tools.addButton((button) => {
       this.startButton = button;
-      button.setButtonText("涂抹选中").setCta().onClick(() => this.startQueue());
+      button.buttonEl.addClass("ndw-smear-action");
+      button.setButtonText("涂抹选中").onClick(() => this.startQueue());
     });
     for (let index = 0; index < highlights.length; index += 1) {
       const highlight = highlights[index];
@@ -23468,6 +23827,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
         this.updateStartButton();
       });
       row.addButton((button) => {
+        button.buttonEl.addClass("ndw-smear-action");
         button.setIcon("pointer");
         button.setTooltip?.("涂抹选词");
         button.onClick(() => {
@@ -23843,6 +24203,135 @@ function __ndw_openWeReadSmear(plugin, note, highlight, onDone = () => {}) {
   void __ndw_loadSmearCounts(plugin.app);
 }
 
+// CopyHelper 2.5's Format action, applied only to text read from the clipboard.
+function __ndw_formatClipboardText(text) {
+  if (!text.trim()) return "";
+  const cjk = "[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]";
+  const isCjk = new RegExp(cjk, "u");
+  const digit = /\p{Nd}|[²³¹⁰⁴-⁹]/u;
+  const isChinese = (segment) => {
+    const chinese = (segment.match(new RegExp(cjk, "gu")) || []).length;
+    const latin = (segment.match(/[A-Za-z]/gu) || []).length;
+    return chinese > 0 && latin <= chinese * 4;
+  };
+
+  text = text.replace(/\r\n?/gu, "\n").replace(/[０-９Ａ-Ｚａ-ｚ]/gu, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
+  );
+  const citation = /[\[【［〔]\s*\p{Nd}+(?:\s*[-,–—~～，]\s*\p{Nd}+)*\s*[\]】］〕](?!\(\s*(?:https?:\/\/|www\.|mailto:|[/.]))/gu;
+  text = text.split("\n").flatMap((line) => {
+    const cleaned = line.replace(citation, "");
+    return line.trim() && !cleaned.trim() ? [] : [cleaned];
+  }).join("\n").replace(/[、，]{2,}/gu, "").replace(/^[、，]+/gmu, "");
+
+  let sentinel = "\ue000";
+  while (text.includes(sentinel)) sentinel += "\ue000";
+  const slots = [];
+  const urlBody = "[^\\s<>\"“”'‘’()（）\\[\\]【】{}〔〕｛｝" + cjk.slice(1, -1) + "]";
+  const protect = (pattern, trimTail = false) => {
+    text = text.replace(pattern, (fragment) => {
+      const body = trimTail ? fragment.replace(/[。，、；：！？）》】”’)\]}>]+$/u, "") : fragment;
+      const index = slots.push(body) - 1;
+      return sentinel + index + sentinel + fragment.slice(body.length);
+    });
+  };
+  protect(/\x60{3}[\s\S]*?\x60{3}/gu);
+  protect(/\x60[^\x60\n]+\x60/gu);
+  protect(/\[[^\]\n]*\]\([^\)\n]+\)/gu);
+  protect(/<[a-zA-Z][^>\s]*@[^>\s]+>/gu);
+  protect(new RegExp("https?://" + urlBody + "+", "gu"), true);
+  protect(new RegExp("\\bwww\\." + urlBody + "+", "gu"), true);
+  protect(/(?<![\p{L}\p{N}_])(?=[\p{L}\p{N}_])[\p{L}\p{N}_.%+-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+(?<=[\p{L}\p{N}_])(?![\p{L}\p{N}_])/gu);
+  protect(new RegExp("(?:/Users|/home|/var|/tmp|~/|\\./)" + urlBody + "*", "gu"), true);
+  protect(new RegExp("\\b[A-Za-z]:\\\\" + urlBody + "*", "gu"), true);
+
+  let joined = "";
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!joined) {
+      joined = line;
+      continue;
+    }
+    if (/[A-Za-z]-$/u.test(joined) && /^[a-z]/u.test(line)) {
+      joined = joined.slice(0, -1) + line;
+      continue;
+    }
+    const last = joined.at(-1), first = line[0];
+    const noSpace = isCjk.test(last) && (isCjk.test(first) || digit.test(first)) ||
+      digit.test(last) && isCjk.test(first);
+    joined += (noSpace ? "" : " ") + line;
+  }
+  text = joined.replace(/[。．·]{2,}/gu, "…").replace(/\.{3,}/gu, "…").replace(/…{2,}/gu, "…");
+
+  const western = { ",": "，", ";": "；", ":": "：", "!": "！", "?": "？", ".": "。" };
+  const eastern = { "、": ",", "。": ".", "，": ",", "；": ";", "：": ":", "！": "!", "？": "?",
+    "【": "[", "】": "]", "《": "<", "》": ">", "「": '"', "」": '"', "『": '"', "』": '"',
+    "“": '"', "”": '"', "‘": "'", "’": "'" };
+  const formatSegment = (segment) => {
+    const chinese = isChinese(segment);
+    const chars = Array.from(segment);
+    const opens = [];
+    const keep = new Set();
+    for (let i = 0; i < chars.length; i++) {
+      if ("(（".includes(chars[i])) opens.push(i);
+      else if (")）".includes(chars[i]) && opens.length) {
+        const start = opens.pop();
+        const inner = chars.slice(start + 1, i).join("");
+        const url = /https?:\/\/|www\.|mailto:|^[/~.]|^[A-Za-z]:\\/u.test(inner);
+        const call = start > 0 && /[A-Za-z_]/u.test(chars[start - 1]) &&
+          /^(?:[A-Za-z_][\p{L}\p{N}_]*(?:\s*,\s*[A-Za-z_][\p{L}\p{N}_]*)*)?$/u.test(inner.trim());
+        if (url || call) {
+          keep.add(start);
+          keep.add(i);
+        }
+      }
+    }
+    let doubleOpen = true, singleOpen = true;
+    const converted = chars.map((ch, i) => {
+      if ("(（".includes(ch)) return keep.has(i) ? ch : chinese ? "（" : "(";
+      if (")）".includes(ch)) return keep.has(i) ? ch : chinese ? "）" : ")";
+      if (".．".includes(ch) && digit.test(chars[i - 1] || "") && digit.test(chars[i + 1] || "")) return ch;
+      if (ch === "…") return chinese ? "……" : "...";
+      if (!chinese) return eastern[ch] || ch;
+      if (ch === '"') {
+        doubleOpen = !doubleOpen;
+        return doubleOpen ? "”" : "“";
+      }
+      if (ch === "'") {
+        singleOpen = !singleOpen;
+        return singleOpen ? "’" : "‘";
+      }
+      return western[ch] || ch;
+    }).join("");
+    return chinese ? converted.replace(/-{2,}/gu, "——") : converted;
+  };
+  let start = 0;
+  const parts = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const period = ".．".includes(ch) && !(digit.test(text[i - 1] || "") && digit.test(text[i + 1] || ""));
+    if (!"。！？；!?;\n".includes(ch) && !period) continue;
+    parts.push(formatSegment(text.slice(start, i + 1)));
+    start = i + 1;
+  }
+  parts.push(formatSegment(text.slice(start)));
+  text = parts.join("");
+  if (isChinese(text)) {
+    text = text.replace(/[^，。！？；：\n]*(?:，[^，。！？；：\n]*){2,}/gu, (segment) => {
+      const items = segment.split("，");
+      const leading = items.slice(0, -1);
+      return leading.every((item) => Array.from(item.replace(/\s/gu, "")).length <= 4 &&
+        (!item.trim() || isCjk.test(item.trim().at(-1)))) ? items.join("、") : segment;
+    });
+  }
+  const noSpaceAround = "[，。！？；：、（）《》【】“”‘’]";
+  text = text.replace(/[ \t\u3000]+/gu, " ")
+    .replace(new RegExp("(?<=" + cjk + ") +(?=" + cjk + "|\\p{Nd})|(?<=\\p{Nd}) +(?=" + cjk + ")", "gu"), "")
+    .replace(new RegExp(" +(?=" + noSpaceAround + ")|(?<=" + noSpaceAround + ") +", "gu"), "");
+  return text.replace(new RegExp(sentinel + "(\\d+)" + sentinel, "gu"), (_, index) => slots[Number(index)]).trim();
+}
+
 function __ndw_smearFromText(app, plugin, text, allowEmpty = false) {
   const content = String(text || "").trim();
   if (!content && !allowEmpty) {
@@ -23862,8 +24351,7 @@ function __ndw_smearFromText(app, plugin, text, allowEmpty = false) {
   __ndw_openSmear(plugin, note, highlight);
 }
 
-function __ndw_smearFromEditor(app, plugin, editor, view) {
-  const selected = String(editor?.getSelection?.() || "").trim();
+function __ndw_smearFromEditor(app, plugin, editor, view, selected = String(editor?.getSelection?.() || "").trim()) {
   if (!selected) {
     new __ndw_obsidian.Notice("请先在笔记中选中一段文字。");
     return;
@@ -23944,162 +24432,21 @@ function __ndw_isMobileLike() {
   return false;
 }
 
-const __NDW_GROUP_POS_KEY = "ndw-ency-button-group-pos-v3";
-
-function __ndw_applyButtonPosition(button, position) {
-  if (!button || !position) return;
-  button.style.setProperty("position", "fixed", "important");
-  button.style.setProperty("left", `${Math.round(position.left)}px`, "important");
-  button.style.setProperty("top", `${Math.round(position.top)}px`, "important");
-  button.style.setProperty("right", "auto", "important");
-  button.style.setProperty("bottom", "auto", "important");
-  button.style.setProperty("transform", "none", "important");
-  button.style.setProperty("width", "auto", "important");
-}
-
-function __ndw_clearButtonPosition(button) {
-  if (!button) return;
-  for (const property of ["position", "left", "top", "right", "bottom", "transform", "width"]) {
-    button.style.removeProperty(property);
+function __ndw_mountEncyclopediaDock(host, app) {
+  const dock = host.createDiv({ cls: "ndw-ency-dock" });
+  if (__ndw_obsidian.Platform.isMobile && !__ndw_obsidian.Platform.isIpad && !__ndw_obsidian.Platform.isTablet)
+    dock.addClass("ndw-ency-dock-phone");
+  const actions = [
+    ["ndw-ency-cards", "概念卡片", "layout-grid", __ndw_openConceptCardsView],
+    ["ndw-ency-entry", "微信读书", "book-open", __ndw_openView],
+    ["ndw-ency-passages", "段落卡片", "notebook-pen", __ndw_openPassageCards]
+  ];
+  for (const [cls, title, icon, open] of actions) {
+    const button = dock.createEl("button", { cls, attr: { type: "button", "aria-label": title } });
+    __ndw_obsidian.setIcon(button, icon);
+    button.createSpan({ text: title });
+    button.addEventListener("click", () => void open(app));
   }
-}
-
-function __ndw_applySavedButtonPositions(host) {
-  __ndw_dockButtons(host);
-}
-
-function __ndw_refreshButtonPositions() {
-  document.querySelectorAll(".nd-ency-container").forEach((host) => __ndw_applySavedButtonPositions(host));
-}
-
-function __ndw_fixedOrigin(button) {
-  let element = button.parentElement;
-  while (element && element !== document.body) {
-    const style = getComputedStyle(element);
-    if (style.transform !== "none" || style.perspective !== "none" || style.filter !== "none" || /(layout|paint|strict|content)/u.test(style.contain)) {
-      const rect = element.getBoundingClientRect();
-      return { left: rect.left, top: rect.top };
-    }
-    element = element.parentElement;
-  }
-  return { left: 0, top: 0 };
-}
-
-const __NDW_DOCK_BUTTONS = ".ndw-ency-cards, .ndw-ency-all-terms, .ndw-ency-entry, .ndw-ency-passages";
-
-function __ndw_dockButtons(host) {
-  if (window.NoteDefinition?.settings?.manualLinkOnly === true) {
-    document.querySelectorAll(".ndw-ency-core").forEach((button) => {
-      button.style.setProperty("display", "none", "important");
-    });
-  }
-  if (!host.querySelector(".nd-ency-search-input")) {
-    for (const button of host.querySelectorAll(__NDW_DOCK_BUTTONS)) button.style.setProperty("display", "none", "important");
-    return;
-  }
-  const pane = host.closest(".workspace-leaf-content");
-  if (!pane) return;
-  const entry = host.querySelector(".ndw-ency-entry");
-  const allTerms = host.querySelector(".ndw-ency-all-terms");
-  const cards = host.querySelector(".ndw-ency-cards");
-  const passages = host.querySelector(".ndw-ency-passages");
-  if (!entry) return;
-  const buttons = [cards, allTerms, entry, passages].filter(Boolean);
-  for (const button of buttons) button.style.setProperty("display", "inline-flex", "important");
-  const paneRect = pane.getBoundingClientRect();
-  const compact = paneRect.width < 400;
-  host.classList.toggle("ndw-ency-compact-dock", compact);
-  const origin = __ndw_fixedOrigin(entry);
-  const margin = compact ? 6 : 18;
-  const isIpad = __ndw_obsidian.Platform.isIpad === true || __ndw_obsidian.Platform.isTablet === true;
-  const bottomMargin = isIpad ? 18 : (__ndw_obsidian.Platform.isMobile ? 100 : 18);
-  const gap = compact ? 6 : 14;
-  const entryHeight = entry.offsetHeight || 36;
-  const widths = buttons.map((button) => button.offsetWidth || 90);
-  const totalWidth = widths.reduce((total, width) => total + width, gap * (buttons.length - 1));
-  let left = paneRect.left + Math.max(margin, (paneRect.width - totalWidth) / 2);
-  const bottomEdge = isIpad ? paneRect.bottom : (__ndw_obsidian.Platform.isMobile ? window.innerHeight : paneRect.bottom);
-  const top = bottomEdge - entryHeight - bottomMargin;
-  const place = (button, left) => {
-    button.style.setProperty("position", "fixed", "important");
-    button.style.setProperty("left", `${Math.round(left - origin.left)}px`, "important");
-    button.style.setProperty("top", `${Math.round(top - origin.top)}px`, "important");
-    button.style.setProperty("right", "auto", "important");
-    button.style.setProperty("bottom", "auto", "important");
-    button.style.setProperty("transform", "none", "important");
-  };
-  buttons.forEach((button, index) => {
-    place(button, left);
-    left += widths[index] + gap;
-  });
-}
-
-function __ndw_refreshButtonVisibility() {
-  document.querySelectorAll(".nd-ency-container").forEach((host) => {
-    const show = Boolean(host.querySelector(".nd-ency-search-input"));
-    if (show) {
-      __ndw_dockButtons(host);
-      return;
-    }
-    for (const button of host.querySelectorAll(__NDW_DOCK_BUTTONS)) {
-      button.style.setProperty("display", "none", "important");
-    }
-  });
-}
-
-function __ndw_enableButtonGroupDrag(entry, allTerms) {
-  if (!entry || !allTerms || entry.dataset.ndwGroupDragBound) return;
-  entry.dataset.ndwGroupDragBound = "1";
-  allTerms.dataset.ndwGroupDragBound = "1";
-  const startDrag = (event) => {
-    if (event.button !== undefined && event.button !== 0) return;
-    const entryRect = entry.getBoundingClientRect();
-    const allRect = allTerms.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let moved = false;
-    const move = (moveEvent) => {
-      const dx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 5) return;
-      moved = true;
-      entry.classList.add("is-dragging");
-      allTerms.classList.add("is-dragging");
-      __ndw_applyButtonPosition(entry, { left: entryRect.left + dx, top: entryRect.top + dy });
-      __ndw_applyButtonPosition(allTerms, { left: allRect.left + dx, top: allRect.top + dy });
-      moveEvent.preventDefault();
-    };
-    const finish = () => {
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", finish);
-      entry.classList.remove("is-dragging");
-      allTerms.classList.remove("is-dragging");
-      if (!moved) return;
-      const entryRect2 = entry.getBoundingClientRect();
-      const allRect2 = allTerms.getBoundingClientRect();
-      const saved = {
-        entry: { left: entryRect2.left, top: entryRect2.top },
-        allTerms: { left: allRect2.left, top: allRect2.top }
-      };
-      try { localStorage.setItem(__NDW_GROUP_POS_KEY, JSON.stringify(saved)); } catch {}
-      new __ndw_obsidian.Notice(`按钮位置已保存：${Math.round(entryRect2.left)}, ${Math.round(entryRect2.top)}`, 5000);
-      const stopClick = (clickEvent) => {
-        clickEvent.preventDefault();
-        clickEvent.stopPropagation();
-      };
-      document.addEventListener("click", stopClick, true);
-      window.setTimeout(() => document.removeEventListener("click", stopClick, true), 400);
-    };
-    document.addEventListener("pointermove", move, { passive: false });
-    document.addEventListener("pointerup", finish);
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
-  };
-  entry.addEventListener("pointerdown", startDrag);
-  allTerms.addEventListener("pointerdown", startDrag);
-}
-
-function __ndw_positionDesktopButtons(host) {
-  __ndw_dockButtons(host);
 }
 
 function __ndw_installEncyclopediaButton(app) {
@@ -24111,7 +24458,6 @@ function __ndw_installEncyclopediaButton(app) {
         button.style.setProperty("display", "none", "important");
       });
     }
-    const modalOpen = Boolean(document.querySelector(".modal-container, .modal"));
     const formSidePadding = __ndw_obsidian.Platform?.isMobile ? "10px" : "4px";
     document.querySelectorAll(".nd-definition-form").forEach((form) => {
       form.style.setProperty("padding-left", formSidePadding, "important");
@@ -24119,43 +24465,9 @@ function __ndw_installEncyclopediaButton(app) {
       form.style.setProperty("box-sizing", "border-box", "important");
     });
     for (const host of document.querySelectorAll(".nd-ency-container")) {
-      host.addClass("ndw-ency-host");
       host.style.setProperty("height", "100%", "important");
       host.style.setProperty("min-height", "0", "important");
       host.style.setProperty("box-sizing", "border-box", "important");
-      if (!host.querySelector(".ndw-ency-entry")) {
-        const button = host.createEl("button", {
-          cls: "ndw-ency-entry",
-          attr: { title: "微信读书笔记", "aria-label": "微信读书笔记" }
-        });
-        __ndw_obsidian.setIcon(button, "book-open");
-        button.createSpan({ text: "微信读书" });
-        button.addEventListener("click", () => void __ndw_openView(app));
-      }
-      if (!host.querySelector(".ndw-ency-cards")) {
-        const cards = host.createEl("button", {
-          cls: "ndw-ency-cards",
-          attr: { title: "概念卡片（排序、筛选、星标）", "aria-label": "概念卡片" }
-        });
-        __ndw_obsidian.setIcon(cards, "layout-grid");
-        cards.createSpan({ text: "概念卡片" });
-        cards.addEventListener("click", () => void __ndw_openConceptCardsView(app));
-      }
-      if (!host.querySelector(".ndw-ency-passages")) {
-        const passages = host.createEl("button", {
-          cls: "ndw-ency-passages",
-          attr: { title: "段落卡片", "aria-label": "段落卡片" }
-        });
-        __ndw_obsidian.setIcon(passages, "notebook-pen");
-        passages.createSpan({ text: "段落卡片" });
-        passages.addEventListener("click", () => void __ndw_openPassageCards(app));
-      }
-      __ndw_applySavedButtonPositions(host);
-      if (!__ndw_obsidian.Platform.isMobile && !host.__ndwDesktopResizeObserver) {
-        host.__ndwDesktopResizeObserver = new ResizeObserver(() => __ndw_positionDesktopButtons(host));
-        host.__ndwDesktopResizeObserver.observe(host);
-      }
-      __ndw_positionDesktopButtons(host);
       let del = host.querySelector(".ndw-ency-delete");
       if (!del) {
         del = host.createEl("button", {
@@ -24201,14 +24513,6 @@ function __ndw_installEncyclopediaButton(app) {
           core.disabled = false;
         }
       };
-      const inSearchUI = Boolean(host.querySelector(".nd-ency-search-input"));
-      if (inSearchUI) {
-        __ndw_dockButtons(host);
-      } else {
-        for (const button of host.querySelectorAll(__NDW_DOCK_BUTTONS)) {
-          button.style.setProperty("display", "none", "important");
-        }
-      }
       const showDelete = Boolean(leafView?._currentDef) && (leafView?._mode === "definition" || Boolean(host.querySelector(".nd-ency-toolbar")));
       del.hidden = !showDelete;
       if (showDelete) del.style.removeProperty("display");
@@ -24224,8 +24528,6 @@ function __ndw_installEncyclopediaButton(app) {
           }
           if (Date.now() < (window.__ndwKeyboardClassSuppressedUntil || 0)) return;
           document.body.addClass("ndw-ency-keyboard-open");
-          __ndw_refreshButtonVisibility();
-          __ndw_refreshButtonPositions();
         };
         searchInput.addEventListener("focus", openKeyboard);
         searchInput.addEventListener("pointerdown", openKeyboard);
@@ -24240,8 +24542,6 @@ function __ndw_installEncyclopediaButton(app) {
             }
             if (Date.now() < (window.__ndwKeyboardClassSuppressedUntil || 0)) return;
             document.body.addClass("ndw-ency-keyboard-open");
-            __ndw_refreshButtonVisibility();
-            __ndw_refreshButtonPositions();
           }
         }, true);
       }
@@ -26641,22 +26941,6 @@ async function __ndw_openDictionaryProtocol(app, params) {
       callback: () => __ndw_toggleKeyboardDiagnostics()
     });
     this.addCommand({
-      id: "reset-ency-button-position",
-      name: "重置百科按钮位置",
-      callback: () => {
-        try { localStorage.removeItem(__NDW_GROUP_POS_KEY); } catch {}
-        document.querySelectorAll(__NDW_DOCK_BUTTONS).forEach((el) => {
-          el.style.position = "";
-          el.style.left = "";
-          el.style.top = "";
-          el.style.right = "";
-          el.style.bottom = "";
-          el.style.transform = "";
-        });
-        new __ndw_obsidian.Notice("百科按钮位置已重置。");
-      }
-    });
-    this.addCommand({
       id: "weread-to-nd",
       name: "微信读书笔记 → ND 词条",
       callback: () => void __ndw_openView(this.app)
@@ -26716,22 +27000,17 @@ async function __ndw_openDictionaryProtocol(app, params) {
         window.__ndwKeyboardRestoreTimer = 0;
         if (!document.body.classList.contains("ndw-ency-keyboard-open")) return;
         document.body.removeClass("ndw-ency-keyboard-open");
-        __ndw_refreshButtonVisibility();
-        __ndw_refreshButtonPositions();
       }, 420);
     };
     document.addEventListener("pointerdown", restoreButtonsOutsideSearch, true);
     this.register(() => document.removeEventListener("pointerdown", restoreButtonsOutsideSearch, true));
     this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, view) => {
-      if (!String(editor?.getSelection?.() || "").trim()) return;
+      const selected = String(editor?.getSelection?.() || "").trim();
+      if (!selected) return;
       menu.addItem((item) => {
-        item.setTitle("涂抹形成ND词条").setIcon("pointer").onClick(() => {
-          __ndw_smearFromEditor(this.app, this, editor, view);
+        item.setTitle("涂抹加入ND").setIcon("pointer").onClick(() => {
+          __ndw_smearFromEditor(this.app, this, editor, view, selected);
         });
-      });
-      const card = __ndw_selectedPassage(view, editor);
-      if (card) menu.addItem((item) => {
-        item.setTitle("涂抹形成ND段落卡片").setIcon("pointer").onClick(() => __ndw_openPassageCapture(this, card));
       });
     }));
   };
@@ -26939,7 +27218,7 @@ function __ndw_noteTermRecord(item) {
 }
 
 const DB_NAME = "ndw-term-index-v1";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const TERMS = "terms";
 const FILES = "files";
 function req(r){return new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
@@ -26977,12 +27256,32 @@ window.__NdwTermIndex = class NdTermIndex {
           s.createIndex("aliases","aliasesNorm",{multiEntry:true});
           s.createIndex("sortKey","sortKey");
         }
+        const terms = r.transaction.objectStore(TERMS);
+        if (!terms.indexNames.contains("orderedByDate")) terms.createIndex("orderedByDate", ["sortKey", "key"]);
+        if (!terms.indexNames.contains("orderedByName")) terms.createIndex("orderedByName", ["norm", "key"]);
         if(!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES,{keyPath:"path"});
       };
       r.onsuccess=()=>resolve(r.result); r.onerror=()=>reject(r.error);
     });
   }
-  async build(folder,{onProgress}={}){
+  build(folder, options = {}) {
+    if (this.building) {
+      if (this.buildFolder === folder) {
+        if (this.nextBuild) return this.nextBuild;
+        // Changes arriving during a build may not be part of its file snapshot.
+        this.nextBuild = this.building.catch(() => {}).then(() => {
+          this.nextBuild = null;
+          return this.build(folder, options);
+        });
+        return this.nextBuild;
+      }
+      return this.building.catch(() => {}).then(() => this.build(folder, options));
+    }
+    this.buildFolder = folder;
+    this.building = this.buildIndex(folder, options).finally(() => { this.building = null; });
+    return this.building;
+  }
+  async buildIndex(folder,{onProgress}={}){
     await this.open(); this.folder=folder;
     this.__progress={phase:"start",at:Date.now()};
     const core=__ndw_coreFolder();
@@ -26999,9 +27298,15 @@ window.__NdwTermIndex = class NdTermIndex {
     const termTimes = __ndw_termTimes();
     let timesChanged = false;
     let done=0, terms=0; const t0=performance.now();
+    let yieldAt = performance.now() + 8;
     for(const file of files){
+      if (performance.now() > yieldAt) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        yieldAt = performance.now() + 8;
+      }
       const st=file.stat||{}; const old=oldFiles.get(file.path);
-      if(old && old.count>0 && old.mtime===st.mtime && old.size===st.size){done++; continue;}
+      const tier = tierRank(file) ? "core" : "external";
+      if(old && old.mtime===st.mtime && old.size===st.size && (!old.tier || old.tier === tier)){done++; continue;}
       this.__progress={phase:"read",done,total:files.length,terms,at:Date.now(),path:file.path};
       const raw=typeof this.app.vault.cachedRead === "function" ? await this.app.vault.cachedRead(file) : await this.app.vault.adapter.read(file.path);
       this.__progress={phase:"parsed",done,total:files.length,terms,at:Date.now(),path:file.path};
@@ -27019,18 +27324,16 @@ window.__NdwTermIndex = class NdTermIndex {
           timesChanged = true;
         }
         const createdAt=Number(timeRecord.at);
-        const tier=corePath && (file.path===corePath||file.path.startsWith(corePath+"/")) ? "core" : "external";
         ts.put({key:n,word:term.word,norm:n,aliases:term.aliases,aliasesNorm:term.aliases.map(norm).filter(Boolean),definition:term.definition,filePath:file.path,createdAt,updatedAt:Number(st.mtime)||Date.now(),sortKey:`${String(createdAt).padStart(16,"0")}\u0000${n}`,tier});
         terms++;
       }
-      fs.put({path:file.path,mtime:st.mtime,size:st.size,indexedAt:Date.now(),count:parsed.length});
+      fs.put({path:file.path,mtime:st.mtime,size:st.size,indexedAt:Date.now(),count:parsed.length,tier});
       await txDonePromise;
       done++;
       if(onProgress && done%10===0) onProgress({done,total:files.length,terms,elapsed:performance.now()-t0});
       this.__progress={phase:"file",done,total:files.length,terms,at:Date.now()};
-      await new Promise(r=>setTimeout(r,0));
     }
-    if (timesChanged) __ndw_persistCardState();
+    if (timesChanged) __ndw_persistCardState("termTimes");
     this.__progress={phase:"stale",done,total:files.length,terms,at:Date.now()};
     // remove stale files and their terms
     const present=new Set(files.map(f=>f.path));
@@ -27092,7 +27395,7 @@ window.__NdwTermIndex = class NdTermIndex {
     await done;
     return count;
   }
-  async query({q="",limit=48,offset=0,sort="createdAt",order="desc"}={}){
+  async query({q="",limit=48,offset=0,sort="createdAt",order="desc",signal}={}){
     await this.open();
     const db=this.db, n=norm(q);
     const out=[];
@@ -27123,20 +27426,8 @@ window.__NdwTermIndex = class NdTermIndex {
       }
       await done;
       if (out.length === 0 || n.length === 1) {
-        const tx2=db.transaction(TERMS,"readonly"), done2=txDone(tx2), store2=tx2.objectStore(TERMS);
-        await new Promise((res,rej)=>{
-          const r=store2.index("sortKey").openCursor();
-          r.onerror=()=>rej(r.error);
-          r.onsuccess=()=>{
-            const cur=r.result;
-            if(!cur||out.length>=wanted){res();return;}
-            const v=cur.value;
-            const hay=`${v.word||""} ${(v.aliases||[]).join(" ")}`.toLowerCase();
-            if(hay.includes(n)&&!seen.has(v.key)){seen.add(v.key);out.push(v);}
-            cur.continue();
-          };
-        });
-        await done2;
+        const extras = await this.queryContains({ q, limit: wanted - out.length, signal, exclude: seen });
+        for (const value of extras) out.push(value);
       }
       out.sort((a,b)=>a.word.localeCompare(b.word,"zh"));
       return out.slice(offset,offset+limit);
@@ -27160,25 +27451,28 @@ window.__NdwTermIndex = class NdTermIndex {
     await done;
     return out;
   }
-  async queryContains({q="",limit=60}={}){
+  async queryContains({ q = "", limit = 60, signal, exclude = new Set() } = {}) {
     await this.open();
-    const n=norm(q), out=[];
-    if(!n) return out;
-    const tx=this.db.transaction(TERMS,"readonly"), done=txDone(tx), store=tx.objectStore(TERMS);
-    await new Promise((resolve,reject)=>{
-      const request=store.index("sortKey").openCursor();
-      request.onerror=()=>reject(request.error);
-      request.onsuccess=()=>{
-        const cur=request.result;
-        if(!cur||out.length>=limit){resolve();return;}
-        const value=cur.value;
-        const hay=`${value.word||""} ${(value.aliases||[]).join(" ")}`.toLowerCase();
-        if(hay.includes(n)) out.push(value);
-        cur.continue();
-      };
-    });
-    await done;
-    return out;
+    const needle = norm(q);
+    const results = [];
+    if (!needle || limit <= 0) return results;
+    let range = null;
+    while (!signal?.aborted) {
+      const tx = this.db.transaction(TERMS, "readonly");
+      const done = txDone(tx);
+      const batch = await req(tx.objectStore(TERMS).getAll(range, 512));
+      await done;
+      if (signal?.aborted) break;
+      for (const item of batch) {
+        if (!exclude.has(item.key) && (item.norm.includes(needle) || item.aliasesNorm?.some((alias) => alias.includes(needle)))) {
+          results.push(item);
+          if (results.length >= limit) return results;
+        }
+      }
+      if (batch.length < 512) break;
+      range = IDBKeyRange.lowerBound(batch[batch.length - 1].key, true);
+    }
+    return results;
   }
   async queryPage({q="",limit=48,cursor=null,order="desc"}={}){
     await this.open();
@@ -27205,45 +27499,74 @@ window.__NdwTermIndex = class NdTermIndex {
     const next=items.length===limit?items[items.length-1].sortKey:null;
     return {items,nextCursor:next};
   }
-  async scanPage({limit=48,cursor=null,order="desc",sort="createdAt",filter=null}={}){
+  async scanPage({ limit = 48, cursor = null, order = "desc", sort = "createdAt", filter = null, signal } = {}) {
     await this.open();
-    const field=sort==="name"?"norm":"sortKey";
-    const tx=this.db.transaction(TERMS,"readonly"), done=txDone(tx), store=tx.objectStore(TERMS), idx=store.index(field);
-    const dir=order==="asc"?"next":"prev";
-    let range=null;
-    if(cursor) range=order==="asc"?IDBKeyRange.lowerBound(cursor,true):IDBKeyRange.upperBound(cursor,true);
-    const items=[];
-    await new Promise((res,rej)=>{
-      const r=idx.openCursor(range,dir);
-      r.onerror=()=>rej(r.error);
-      r.onsuccess=()=>{const cur=r.result;if(!cur||items.length>=limit){res();return;}if(!filter||filter(cur.value))items.push(cur.value);cur.continue();};
-    });
-    await done;
-    return {items,nextCursor:items.length===limit?items[items.length-1][field]:null};
+    const field = sort === "name" ? "orderedByName" : "orderedByDate";
+    const direction = order === "asc" ? "next" : "prev";
+    const keyRange = (key) => !key ? null : direction === "next"
+      ? IDBKeyRange.lowerBound(key, true) : IDBKeyRange.upperBound(key, true);
+    const items = [];
+    let nextCursor = null;
+    let range = keyRange(cursor);
+    while (!signal?.aborted) {
+      const tx = this.db.transaction(TERMS, "readonly");
+      const done = txDone(tx);
+      try {
+        const index = tx.objectStore(TERMS).index(field);
+        const bulkRecords = typeof index.getAllRecords === "function";
+        if (bulkRecords || direction === "next") {
+          const count = filter ? Math.max(512, limit) : limit;
+          const batch = bulkRecords
+            ? await req(index.getAllRecords({ query: range, count, direction }))
+            : (await req(index.getAll(range, count))).map((value) => ({
+              key: [sort === "name" ? value.norm : value.sortKey, value.key], value
+            }));
+          if (signal?.aborted) break;
+          for (const { key, value } of batch) {
+            if (filter && !filter(value)) continue;
+            items.push(value);
+            if (items.length >= limit) return { items, nextCursor: key };
+          }
+          if (batch.length < count) break;
+          range = keyRange(batch[batch.length - 1].key);
+        } else {
+          await new Promise((resolve, reject) => {
+            const request = index.openCursor(range, direction);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              const current = request.result;
+              if (!current || signal?.aborted) { resolve(); return; }
+              const value = current.value;
+              if (!filter || filter(value)) {
+                items.push(value);
+                if (items.length >= limit) {
+                  nextCursor = current.key;
+                  resolve();
+                  return;
+                }
+              }
+              current.continue();
+            };
+          });
+          break;
+        }
+      } finally {
+        await done;
+      }
+    }
+    return { items, nextCursor };
   }
-  async searchPage({q="",limit=48,cursor=null,order="desc",sort="createdAt",filter=null}={}){
-    const needle=String(q||"").trim().toLowerCase();
-    if(!needle) return this.scanPage({limit,cursor,order,sort,filter});
-    await this.open();
-    const field=sort==="name"?"norm":"sortKey";
-    const tx=this.db.transaction(TERMS,"readonly"), done=txDone(tx), store=tx.objectStore(TERMS), idx=store.index(field);
-    const dir=order==="asc"?"next":"prev";
-    const range=cursor? (order==="asc"?IDBKeyRange.lowerBound(cursor,true):IDBKeyRange.upperBound(cursor,true)) : null;
-    const items=[];
-    await new Promise((res,rej)=>{
-      const r=idx.openCursor(range,dir);
-      r.onerror=()=>rej(r.error);
-      r.onsuccess=()=>{
-        const cur=r.result;
-        if(!cur||items.length>=limit){res();return;}
-        const value=cur.value;
-        const hay=`${value.word} ${(value.aliases||[]).join(" ")} ${value.definition||""}`.toLowerCase();
-        if(hay.includes(needle)&&(!filter||filter(value))) items.push(value);
-        cur.continue();
-      };
+  async searchPage({ q = "", titleOnly = false, filter = null, ...options } = {}) {
+    const needle = String(q || "").trim().toLowerCase();
+    if (!needle) return this.scanPage({ ...options, filter });
+    return this.scanPage({
+      ...options,
+      filter: (value) => {
+        if (filter && !filter(value)) return false;
+        const titles = `${value.word} ${(value.aliases || []).join(" ")}`;
+        return (titleOnly ? titles : `${titles} ${value.definition || ""}`).toLowerCase().includes(needle);
+      }
     });
-    await done;
-    return {items,nextCursor:items.length===limit?items[items.length-1][field]:null};
   }
   async getMany(keys){
     await this.open();

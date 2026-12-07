@@ -1605,8 +1605,7 @@ a.nd-rendered-external-note-link:hover {
 .ndw-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
 /* WeRead tab + encyclopedia entry */
-.ndw-ency-host { position: relative; }
-.ndw-ency-entry { position: absolute; right: 18px; bottom: 18px; z-index: 30; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--interactive-accent); color: var(--text-on-accent); box-shadow: var(--shadow-s); cursor: pointer; }
+.ndw-ency-entry { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--interactive-accent); color: var(--text-on-accent); box-shadow: var(--shadow-s); cursor: pointer; }
 .ndw-ency-entry:hover { background: var(--interactive-accent-hover); }
 .ndw-ency-entry svg { width: 16px; height: 16px; }
 .ndw-weread-view { height: 100%; overflow-y: auto; padding: 18px 22px 80px; box-sizing: border-box; }
@@ -1662,8 +1661,7 @@ a.nd-rendered-external-note-link:hover {
 .ndw-hl-foot .ndw-weread-smear-count { order: -1; margin-inline-end: 8px; }
 .ndw-smear-modal .ndw-weread-smear-count { margin-top: 4px; }
 .ndw-chapter { color: var(--text-faint); font-size: var(--font-ui-smaller); font-weight: 400; text-align: right; }
-.ndw-smear-btn { position: absolute; top: 10px; right: 0; padding: 4px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; }
-.ndw-smear-btn:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.ndw-smear-btn { position: absolute; top: 10px; right: 0; padding: 4px 10px; color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; }
 
 /* Header back to book list + sticky fallback */
 .ndw-header-back { margin-left: 8px; padding: 3px 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); color: var(--text-muted); font-size: var(--font-ui-smaller); white-space: nowrap; cursor: pointer; }
@@ -1779,49 +1777,35 @@ a.nd-rendered-external-note-link:hover {
 .ndw-undo-notice .ndw-undo-button { margin-left: 0; }
 
 /* Keep encyclopedia floating buttons above the Obsidian mobile toolbar */
-.ndw-ency-entry,
-.ndw-ency-all-terms,
 .ndw-ency-delete {
   bottom: calc(var(--nd-ency-bottom-obstruction, 0px) + 18px);
 }
 @media (max-width: 640px) {
-  .ndw-ency-entry { right: 16px; }
-  .ndw-ency-all-terms { right: 132px; }
   .ndw-ency-delete { left: 16px; }
 }
 
 /* Mobile: keep floating buttons above the keyboard toolbar */
 @media (max-width: 640px) {
-  .ndw-ency-entry,
-  .ndw-ency-all-terms,
   .ndw-ency-delete {
     bottom: max(calc(100px + env(safe-area-inset-bottom, 0px)), calc(var(--nd-ency-bottom-obstruction, 0px) + 100px)) !important;
   }
 }
 
 /* Mobile floating buttons: fixed above the keyboard toolbar */
-body.is-mobile .ndw-ency-entry,
-body.is-mobile .ndw-ency-all-terms,
 body.is-mobile .ndw-ency-delete {
   position: fixed !important;
   bottom: calc(132px + env(safe-area-inset-bottom, 0px)) !important;
   z-index: 100 !important;
 }
-body.is-mobile .ndw-ency-entry { right: 16px !important; }
-body.is-mobile .ndw-ency-all-terms { right: 132px !important; }
 body.is-mobile .ndw-ency-delete { left: 16px !important; }
 
 /* Mobile: sit above keyboard + Obsidian toolbar */
-body.is-mobile .ndw-ency-entry,
-body.is-mobile .ndw-ency-all-terms,
 body.is-mobile .ndw-ency-delete {
   position: fixed !important;
   bottom: calc(var(--keyboard-height, 0px) + var(--mobile-toolbar-height, 48px) + 18px + env(safe-area-inset-bottom, 0px)) !important;
   z-index: 100 !important;
 }
 
-body.is-mobile .ndw-ency-entry,
-body.is-mobile .ndw-ency-all-terms,
 body.is-mobile .ndw-ency-delete {
   bottom: var(--ndw-mobile-actions-bottom, 66px) !important;
 }
@@ -2020,92 +2004,8 @@ body.is-mobile .ndw-units {
   pointer-events: none;
 }
 
-/* iPhone 16 Pro Max calibration: keyboard top at ~617pt, keyboard height ~339pt */
-body.is-mobile .nd-ency-host:has(.nd-ency-search-input:focus) .ndw-ency-entry,
-body.is-mobile .nd-ency-host:has(.nd-ency-search-input:focus) .ndw-ency-all-terms {
-  bottom: calc(35.5vh + 8px) !important;
-}
-
-/* Keyboard-open class is set from the search field focus/tap, not :focus */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  bottom: calc(35.5vh + 8px) !important;
-}
-
-/* No keyboard: measured iPhone 16 Pro Max bottom toolbar height ~92pt + 8pt */
-body.is-mobile .ndw-ency-entry,
-body.is-mobile .ndw-ency-all-terms,
 body.is-mobile .ndw-ency-delete {
   bottom: 100px !important;
-}
-/* Keyboard-open calibrated offset must still win */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  bottom: calc(35.5vh + 8px) !important;
-}
-
-/* Keyboard open: anchor directly to the measured keyboard line (505/782 = 64.58%) */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  position: fixed !important;
-  top: calc(64.58% - 8px) !important;
-  bottom: auto !important;
-  transform: translateY(-100%) !important;
-}
-
-/* Keyboard open: use the user-marked fixed position, not the bottom edge */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  position: fixed !important;
-  top: 36.6% !important;
-  bottom: auto !important;
-  transform: none !important;
-}
-
-/* When the mobile keyboard is open, hide both encyclopedia floating buttons */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  display: none !important;
-}
-
-/* Buttons remain visible when keyboard is open so they can be dragged together */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  display: inline-flex !important;
-}
-body.is-mobile .ndw-ency-entry,
-body.is-mobile .ndw-ency-all-terms {
-  touch-action: none;
-}
-body.is-mobile .ndw-ency-entry.is-dragging,
-body.is-mobile .ndw-ency-all-terms.is-dragging {
-  opacity: 0.85;
-}
-
-body.is-mobile .ndw-ency-entry.is-dragging,
-body.is-mobile .ndw-ency-all-terms.is-dragging {
-  touch-action: none !important;
-  user-select: none !important;
-}
-
-/* Final rule: hide both floating buttons whenever the mobile keyboard state is active */
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-entry,
-body.is-mobile.ndw-ency-keyboard-open .ndw-ency-all-terms {
-  display: none !important;
-}
-
-/* Hide encyclopedia floating buttons while any modal is open (including Edit Definition) */
-body.is-mobile:has(.modal) .ndw-ency-entry,
-body.is-mobile:has(.modal) .ndw-ency-all-terms {
-  display: none !important;
-}
-
-/* Hide floating buttons while any modal is open; do not depend on body.is-mobile */
-body:has(.modal) .ndw-ency-entry,
-body:has(.modal) .ndw-ency-all-terms,
-body:has(.modal-container) .ndw-ency-entry,
-body:has(.modal-container) .ndw-ency-all-terms {
-  display: none !important;
 }
 
 /* Mobile Edit Definition: reserve keyboard area and scroll the form instead of shrinking fields */
@@ -2198,11 +2098,42 @@ body:has(.modal-container) .ndw-ency-all-terms {
 .ndw-ency-cards svg,
 .ndw-ency-passages svg { width: 16px; height: 16px; flex-shrink: 0; }
 .ndw-ency-passages { white-space: nowrap; touch-action: manipulation; }
-.ndw-ency-compact-dock :is(.ndw-ency-cards, .ndw-ency-entry, .ndw-ency-passages, .ndw-ency-all-terms) {
-  gap: 4px;
+.view-content.nd-ency-container:has(> .ndw-ency-dock) {
+  position: relative;
+  container-type: inline-size;
+  height: 100% !important;
+  min-height: 0 !important;
+  box-sizing: border-box;
+}
+.ndw-ency-dock {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 18px;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
   padding-inline: 6px;
-  font-size: var(--font-ui-smaller);
+  pointer-events: none;
+}
+.ndw-ency-dock-phone {
+  bottom: max(100px, calc(var(--nd-ency-bottom-obstruction, 0px) + 18px));
+}
+.ndw-ency-dock > button {
+  flex: 0 0 auto;
   white-space: nowrap;
+  pointer-events: auto;
+  transition: none !important;
+  animation: none !important;
+}
+@container (width < 400px) {
+  .ndw-ency-dock { gap: 6px; }
+  .ndw-ency-dock > button {
+    gap: 4px;
+    padding-inline: 6px;
+    font-size: var(--font-ui-smaller);
+  }
 }
 
 .ndw-cards-view,
@@ -3310,13 +3241,9 @@ body:has(.modal-container) .ndw-ency-all-terms {
 /* Smear icon: no button frame */
 .ndw-smear-btn {
   border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
   border-radius: 0 !important;
 }
 .ndw-smear-btn:hover {
-  border: 0 !important;
-  background: transparent !important;
   color: var(--text-accent) !important;
 }
 
@@ -3343,46 +3270,15 @@ body:has(.modal-container) .ndw-ency-all-terms {
   border: 0 !important;
 }
 
-.ndw-citation-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-bottom: 6px;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  cursor: pointer;
-}
-
-/* Definition control: citation checkbox above, right-aligned */
-.ndw-definition-setting .setting-item-control {
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: stretch !important;
-  width: 100%;
-}
-.ndw-definition-setting .ndw-citation-toggle {
-  align-self: stretch;
-  justify-content: flex-end;
-  margin-bottom: 6px;
-}
-
-/* Citation checkbox sits in the definition header, not in a full-width row */
+/* Place the citation button beside the definition heading. */
 .ndw-definition-setting { position: relative; }
-.ndw-definition-setting .ndw-citation-toggle {
+.ndw-definition-setting .setting-item-info { padding-inline-end: 110px; }
+.ndw-definition-setting .nd-definition-insert-citation {
   position: absolute;
-  top: 0;
-  right: 0;
-  width: auto;
+  top: 12px;
+  inset-inline-end: 0;
   margin: 0;
-  padding: 0;
-  z-index: 2;
-}
-.ndw-definition-setting .setting-item-info { padding-right: 100px; }
-
-/* Align citation checkbox with the "定义" heading */
-.ndw-definition-setting .ndw-citation-toggle {
-  top: 17px;
+  white-space: nowrap;
 }
 
 /* Smear inputs: focus changes border color, never thickness/ring */
@@ -3459,8 +3355,6 @@ body:has(.modal-container) .ndw-ency-all-terms {
 
 .ndw-unit { white-space: nowrap; }
 
-.ndw-citation-toggle { white-space: nowrap; min-width: max-content; }
-
 /* Mobile smear: multi-letter words keep their full width */
 body.is-mobile .ndw-unit.ndw-word {
   width: auto !important;
@@ -3476,97 +3370,12 @@ body.is-mobile .ndw-unit.ndw-gap {
   flex: 0 0 0.6em !important;
 }
 
-/* Mobile: citation checkbox stays a compact row above the definition box */
-@media (max-width: 768px) {
-  .ndw-definition-setting .ndw-citation-toggle {
-    position: static;
-    display: flex;
-    width: 100%;
-    justify-content: flex-end;
-    margin: 0 0 6px;
-    white-space: nowrap;
-  }
-  .ndw-definition-setting .setting-item-info { padding-right: 0; }
-}
-
 body.is-mobile .ndw-unit.ndw-word,
 body.is-mobile .ndw-unit.ndw-gap {
   aspect-ratio: auto !important;
 }
 
-/* Mobile: citation toggle stays on the same line as the 定义 heading */
-@media (max-width: 768px) {
-  .ndw-definition-setting .ndw-citation-toggle {
-    position: absolute;
-    top: 17px;
-    right: 0;
-    display: flex;
-    width: auto;
-    min-width: max-content;
-    white-space: nowrap;
-    margin: 0;
-  }
-  .ndw-definition-setting .setting-item-info { padding-right: 110px; }
-}
 
-/* Keep the citation checkbox compact on every platform */
-.ndw-definition-setting .ndw-citation-toggle {
-  width: max-content !important;
-  max-width: max-content !important;
-  min-width: 0 !important;
-  flex: 0 0 auto !important;
-}
-.ndw-definition-setting .ndw-citation-toggle input[type="checkbox"] {
-  inline-size: 16px !important;
-  block-size: 16px !important;
-  min-inline-size: 16px !important;
-  max-inline-size: 16px !important;
-  min-block-size: 16px !important;
-  max-block-size: 16px !important;
-  flex: 0 0 16px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  appearance: auto !important;
-  -webkit-appearance: checkbox !important;
-}
-
-/* Custom citation checkbox: consistent check mark on desktop and mobile */
-.ndw-citation-input {
-  position: absolute !important;
-  opacity: 0 !important;
-  width: 16px !important;
-  height: 16px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  pointer-events: none !important;
-}
-.ndw-citation-box {
-  width: 16px;
-  height: 16px;
-  min-width: 16px;
-  min-height: 16px;
-  flex: 0 0 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 3px;
-  background: var(--background-primary);
-}
-.ndw-citation-box.is-checked {
-  border-color: var(--interactive-accent);
-  background: var(--interactive-accent);
-}
-.ndw-citation-box.is-checked::after {
-  content: "";
-  width: 4px;
-  height: 8px;
-  margin-top: -2px;
-  border-right: 2px solid var(--text-on-accent, #fff);
-  border-bottom: 2px solid var(--text-on-accent, #fff);
-  transform: rotate(45deg);
-}
 
 /* Reserve the selection action bar's height before anything is selected. */
 .ndw-selection-actions[hidden] {
@@ -3626,6 +3435,20 @@ body.is-mobile .ndw-review-settings {
   border-radius: 50% !important;
   padding: 0 !important;
   box-sizing: border-box !important;
+}
+
+/* Smear actions use the surrounding surface color in every interaction state. */
+button:is(.nd-ency-smear-btn, .ndw-smear-btn, .ndw-wr-card-smear, .ndw-smear-action):is(:enabled, :disabled),
+.mobile-toolbar-option:is([data-command-id="note-definitions-pxm:smear-selected-text"],
+  [data-command-id="note-definitions-pxm:capture-passage-card"],
+  [aria-label*="涂抹加入 ND"], [aria-label*="涂抹创建段落卡片"],
+  [title*="涂抹加入 ND"], [title*="涂抹创建段落卡片"]) {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+button:is(.nd-ency-smear-btn, .ndw-smear-btn, .ndw-wr-card-smear, .ndw-smear-action):focus-visible {
+  outline: 2px solid var(--interactive-accent) !important;
+  outline-offset: 1px;
 }
 
 /* Concept cards: render in batches instead of creating 1000+ cards at once. */
@@ -4489,3 +4312,13 @@ body.is-mobile .ndw-all-terms-list {
 :is(.markdown-rendered, .markdown-preview-view, .cm-table-widget, .nd-definition-markdown-editor, [ctx="def-popup"], .ndw-rendered-markdown, .ndw-conflict-def) table > :is(thead, tbody, tfoot) > tr > :is(th, td) {
   border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border)) !important;
 }
+
+.ndw-cards-paging {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.ndw-cards-paging[hidden] { display: none; }
