@@ -18309,7 +18309,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       if (wasGenerated) this.generatedDefinition = next;
       this.setDefinitionValue(next);
     });
-    const defaultCitation = passage ? passage.citation !== false : this.highlight.chapter === "笔记选中" && Boolean(this.source) && !this.blankCitationSource;
+    const defaultCitation = passage ? passage.citation !== false : Boolean(this.source);
     if (defaultCitation) {
       this.citationInput.checked = true;
       this.citationBox?.classList.add("is-checked");
