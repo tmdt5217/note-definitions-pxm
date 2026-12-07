@@ -1,3 +1,9 @@
+# Note-Definitions_PXM 0.44.9
+
+- 百科搜索页的浮动按钮（概念卡片/段落卡片等）在键盘弹出或工具栏遮挡时，改为固定到测得的“静止位置”，不再跟着视口下移被挡住。
+- 键盘收起后恢复原来的底部定位；同时兼容平板/移动端判定（__ndw_isMobileLike）。
+- 清理视图时移除 --ndw-ency-dock-top 与 ndw-ency-dock-pinned，避免残留。
+
 # Note-Definitions_PXM 0.44.8
 
 - 百科工具条：新增悬浮 dock 与涂抹按钮样式统一

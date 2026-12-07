@@ -2120,6 +2120,10 @@ body.is-mobile .ndw-ency-delete {
 .ndw-ency-dock-phone {
   bottom: max(100px, calc(var(--nd-ency-bottom-obstruction, 0px) + 18px));
 }
+.ndw-ency-dock-pinned > .ndw-ency-dock {
+  top: var(--ndw-ency-dock-top, 100vh);
+  bottom: auto;
+}
 .ndw-ency-dock > button {
   flex: 0 0 auto;
   white-space: nowrap;

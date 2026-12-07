@@ -6393,6 +6393,8 @@ ${issues.join("\n")}`);
         (_d = this._mobileToolbarObserver) == null ? void 0 : _d.disconnect();
         this._mobileToolbarObserver = null;
         this.contentEl.style.removeProperty("--nd-ency-bottom-obstruction");
+        this.contentEl.style.removeProperty("--ndw-ency-dock-top");
+        this.contentEl.classList.remove("ndw-ency-dock-pinned");
         this._mobileLayoutDiagnostics = [];
         this.contentEl.style.position = "";
         this.contentEl.style.top = "";
@@ -6598,11 +6600,12 @@ ${issues.join("\n")}`);
       }
       // Keep Obsidian's native view layout; reserve only measured bottom obstruction.
       _setupMobileViewport() {
-        if (!import_obsidian112.Platform.isMobile || !window.visualViewport)
+        if (!__ndw_isMobileLike() || !window.visualViewport)
           return;
         this._vvRaf = null;
         this._lastObstruction = null;
         this._lastDiagnosticsAt = 0;
+        let restingDock = null;
         this._applyMobileLayout = () => {
           const vv = window.visualViewport;
           if (!vv || this.disposed)
@@ -6615,10 +6618,35 @@ ${issues.join("\n")}`);
               visibleBottom = Math.max(rect.top, bounds.top);
             }
           }
-          const next = `${Math.max(0, Math.round(rect.bottom - visibleBottom))}px`;
+          const obstruction = Math.max(0, Math.round(rect.bottom - visibleBottom));
+          const next = `${obstruction}px`;
           if (next !== this._lastObstruction) {
             this._lastObstruction = next;
             this.contentEl.style.setProperty("--nd-ency-bottom-obstruction", next);
+          }
+          const host = this.contentEl;
+          const dock = host.querySelector(":scope > .ndw-ency-dock");
+          if (dock && rect.width > 0 && rect.height > 0) {
+            const doc = host.ownerDocument;
+            const keyboardInset = parseFloat(window.getComputedStyle(doc.documentElement).getPropertyValue("--keyboard-height")) || 0;
+            const searching = doc.activeElement?.matches(".nd-ency-search-input");
+            const pinned = host.classList.contains("ndw-ency-dock-pinned");
+            const sameWidth = restingDock?.width === window.innerWidth;
+            const heightLoss = Math.max(window.innerHeight - vv.height,
+              sameWidth ? restingDock.height - Math.min(window.innerHeight, vv.height) : 0);
+            const toolbarMoved = searching && sameWidth && obstruction - restingDock.obstruction > 48;
+            const covered = keyboardInset > 0 || (Math.abs(vv.scale - 1) < 0.01 &&
+              (heightLoss > (searching || pinned ? 2 : 48) || toolbarMoved));
+            const hostTop = rect.top - vv.offsetTop;
+            host.classList.toggle("ndw-ency-dock-pinned", covered);
+            if (covered) {
+              if (sameWidth) host.style.setProperty("--ndw-ency-dock-top", `${restingDock.top - hostTop}px`);
+              else host.style.removeProperty("--ndw-ency-dock-top");
+            } else {
+              restingDock = {
+                width: window.innerWidth, height: Math.min(window.innerHeight, vv.height), obstruction, top: hostTop + dock.offsetTop
+              };
+            }
           }
           const now = Date.now();
           if (now - this._lastDiagnosticsAt >= 1e3) {
