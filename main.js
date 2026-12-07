@@ -907,6 +907,7 @@ var require_pxm_main = __commonJS({
     var DefinitionFolderPickerModal = class extends import_obsidian14.FuzzySuggestModal {
       constructor(app, onChoose) {
         super(app);
+        this.inputEl.classList.add("ndw-keyboard-input");
         this.onChoose = onChoose;
       }
       getItems() {
@@ -5475,6 +5476,7 @@ ${issues.join("\n")}`);
     var FMSuggestModal = class extends import_obsidian102.FuzzySuggestModal {
       constructor(app, currFile) {
         super(app);
+        this.inputEl.classList.add("ndw-keyboard-input");
         this.file = currFile;
       }
       getItems() {
@@ -10531,10 +10533,13 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
     };
     const sizing = attachTextareaAutoSizing(this.contentEl, "textarea.nd-citation-source-input");
     const observer = new ResizeObserver(layout);
-    observer.observe(this.modalEl);
-    viewport == null ? void 0 : viewport.addEventListener("resize", layout);
-    viewport == null ? void 0 : viewport.addEventListener("scroll", layout);
-    win.addEventListener("resize", layout);
+    if (!import_obsidian3.Platform.isMobile) {
+      observer.observe(this.modalEl);
+      viewport?.addEventListener("resize", layout);
+      viewport?.addEventListener("scroll", layout);
+      win.addEventListener("resize", layout);
+      layout();
+    }
     this.cleanup = () => {
       sizing.destroy();
       observer.disconnect();
@@ -10543,7 +10548,6 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
       win.removeEventListener("resize", layout);
     };
     render();
-    layout();
     input.focus();
   }
   onClose() {
@@ -13533,6 +13537,7 @@ function definitionNoteCollisionAttributes(sourcePath) {
 var SameNameNoteModal = class extends import_obsidian8.FuzzySuggestModal {
   constructor(app, targets) {
     super(app);
+    this.inputEl.classList.add("ndw-keyboard-input");
     this.targets = targets;
     this.setPlaceholder("\u9009\u62E9\u8981\u6253\u5F00\u7684\u540C\u540D\u7B14\u8BB0");
   }
@@ -18703,7 +18708,7 @@ function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
   modal.containerEl.appendChild(backdrop);
 
   const position = () => {
-    if (!contentEl.isConnected) return;
+    if (!contentEl.isConnected || modal.modalEl.classList.contains("ndw-input-viewport")) return;
     const rect = contentEl.getBoundingClientRect();
     if (rect.width < 80 || rect.height < 80) return;
     const width = Math.min(options.width || 700, rect.width - 24);
@@ -23502,11 +23507,163 @@ function __ndw_syncMobileActionBottom() {
       : 0;
   const actionBottom = keyboardBottom > 0 ? keyboardBottom + 8 : toolbarHeight + 8;
   document.documentElement.style.setProperty("--ndw-mobile-actions-bottom", `${Math.round(actionBottom)}px`);
-  if (hiddenBottom > 80) {
-    document.documentElement.style.setProperty("--ndw-mobile-keyboard-bottom", `${Math.round(hiddenBottom + 8)}px`);
-  } else {
-    document.documentElement.style.removeProperty("--ndw-mobile-keyboard-bottom");
-  }
+}
+
+function __ndw_installInputViewport(doc) {
+  const win = doc.defaultView;
+  const viewport = win.visualViewport;
+  const modalSelector = ".modal.ndw-modal, .modal.nd-citation-source-modal, .modal.ndw-dict-link-modal, .modal:has(.nd-definition-form)";
+  const textInputTypes = new Set(["text", "search", "url", "email", "tel", "password", "number"]);
+  let restingHeight = win.innerHeight;
+  let restingWidth = win.innerWidth;
+  let panel, frame = 0, settleTimer = 0;
+
+  const restore = () => {
+    if (!panel) return;
+    const { modal, originalStyles } = panel;
+    modal.classList.remove("ndw-input-viewport");
+    for (const [property, value, priority] of originalStyles) {
+      if (value) modal.style.setProperty(property, value, priority);
+      else modal.style.removeProperty(property);
+    }
+    panel = null;
+  };
+
+  const keepFieldVisible = (field, modal, inline) => {
+    let caret;
+    if (field.isContentEditable) {
+      const selection = doc.getSelection();
+      if (selection?.rangeCount && field.contains(selection.focusNode)) {
+        const range = doc.createRange();
+        range.setStart(selection.focusNode, selection.focusOffset);
+        range.collapse(true);
+        const rect = range.getBoundingClientRect();
+        if (rect.height > 0) caret = range;
+      }
+    }
+    for (let el = field.parentElement; el && (el !== modal || inline); el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 1 &&
+        /^(auto|scroll|overlay)$/u.test(win.getComputedStyle(el).overflowY)) {
+        const box = el.getBoundingClientRect();
+        const target = caret?.getBoundingClientRect() || field.getBoundingClientRect();
+        const padding = 8;
+        const bottom = Math.min(box.bottom, box.top + el.clientTop + el.clientHeight) - padding;
+        const top = box.top + el.clientTop + padding;
+        if (target.top < top) el.scrollTop += target.top - top;
+        else if (target.bottom > bottom && target.height <= bottom - top) el.scrollTop += target.bottom - bottom;
+      }
+      if (el === modal) break;
+    }
+  };
+
+  const update = () => {
+    frame = 0;
+    if (win.innerWidth !== restingWidth) {
+      restingWidth = win.innerWidth;
+      restingHeight = win.innerHeight;
+      restore();
+    }
+    const field = doc.activeElement;
+    const editable = field && !field.disabled && !field.readOnly &&
+      (field.isContentEditable || field.localName === "textarea" ||
+        field.localName === "input" && textInputTypes.has(field.type));
+    const inlineForm = editable && field.closest(".nd-add-definition-view.nd-definition-form");
+    const modal = editable && (field.closest(modalSelector) ||
+      (field.classList.contains("ndw-keyboard-input") ? field.closest(".modal, .prompt") : null) || inlineForm);
+    if (!modal || !modal.isConnected || modal.closest(".ndw-tab-modal-hidden")) {
+      restore();
+      // Do not learn a smaller baseline while the keyboard is still dismissing.
+      if (!editable && (!viewport || viewport.height >= win.innerHeight - 24) && win.innerHeight >= restingHeight) {
+        restingHeight = win.innerHeight;
+      }
+      return;
+    }
+    const top = viewport?.offsetTop || 0;
+    const viewportBottom = Math.min(win.innerHeight, top + (viewport?.height || win.innerHeight));
+    const keyboardInset = parseFloat(win.getComputedStyle(doc.documentElement).getPropertyValue("--keyboard-height")) || 0;
+    let bottom = keyboardInset > 0 ? Math.min(viewportBottom, restingHeight - keyboardInset) : viewportBottom;
+    for (const toolbar of doc.querySelectorAll(".mobile-toolbar")) {
+      const rect = toolbar.getBoundingClientRect();
+      const style = win.getComputedStyle(toolbar);
+      const nearKeyboard = rect.bottom > bottom - 96 || restingHeight - rect.bottom > 80;
+      if (rect.height > 0 && rect.width > 0 && style.visibility !== "hidden" && style.display !== "none" &&
+        rect.top > top && rect.top < bottom && nearKeyboard) {
+        bottom = rect.top;
+      }
+    }
+    if (restingHeight - bottom < 64 && (!viewport || win.innerHeight - viewport.height < 48)) {
+      restore();
+      return;
+    }
+    if (bottom - top < 96) return;
+
+    const inline = modal === inlineForm;
+    if (panel?.modal !== modal) {
+      restore();
+      const rect = modal.getBoundingClientRect();
+      if (!rect.width) return;
+      const properties = inline ? ["--ndw-input-height"] :
+        ["position", "top", "right", "bottom", "left", "width", "max-width", "height",
+          "min-height", "max-height", "margin", "transform", "--ndw-input-height"];
+      panel = {
+        modal,
+        width: rect.width,
+        center: rect.left + rect.width / 2,
+        top: rect.top,
+        originalStyles: properties.map((name) => [name, modal.style.getPropertyValue(name), modal.style.getPropertyPriority(name)])
+      };
+      modal.classList.add("ndw-input-viewport");
+    }
+    const gap = 8;
+    if (inline) {
+      const height = Math.max(0, Math.floor(bottom - Math.max(top, modal.getBoundingClientRect().top) - gap));
+      modal.style.setProperty("--ndw-input-height", `${height}px`);
+      keepFieldVisible(field, modal, true);
+      return;
+    }
+    const left = viewport?.offsetLeft || 0;
+    const right = left + (viewport?.width || win.innerWidth);
+    const width = Math.min(panel.width, right - left - 2 * gap);
+    const x = Math.max(left + gap, Math.min(panel.center - width / 2, right - width - gap));
+    const y = Math.max(top + gap, Math.min(panel.top, top + 44, bottom - 96));
+    const availableHeight = Math.floor(bottom - y - gap);
+    const style = {
+      position: "fixed", top: `${Math.round(y)}px`, right: "auto", bottom: "auto", left: `${Math.round(x)}px`,
+      width: `${Math.floor(width)}px`, "max-width": "none", height: "auto",
+      "min-height": "0", "max-height": `${availableHeight}px`, margin: "0", transform: "none",
+      "--ndw-input-height": `${availableHeight}px`
+    };
+    for (const [name, value] of Object.entries(style)) {
+      if (modal.style.getPropertyValue(name) !== value || modal.style.getPropertyPriority(name) !== "important")
+        modal.style.setProperty(name, value, "important");
+    }
+    keepFieldVisible(field, modal);
+  };
+  const schedule = () => {
+    if (!frame) frame = win.requestAnimationFrame(update);
+  };
+  const settle = () => {
+    schedule();
+    win.clearTimeout(settleTimer);
+    settleTimer = win.setTimeout(schedule, 350);
+  };
+  const onOrientationChange = () => {
+    restore();
+    restingHeight = win.innerHeight;
+    settle();
+  };
+  const subscriptions = [
+    [doc, "focusin", settle], [doc, "focusout", settle], [doc, "input", schedule],
+    [doc, "selectionchange", schedule], [win, "resize", schedule],
+    [win, "orientationchange", onOrientationChange], [viewport, "resize", schedule], [viewport, "scroll", schedule]
+  ];
+  for (const [target, type, listener] of subscriptions) target?.addEventListener(type, listener);
+  return () => {
+    for (const [target, type, listener] of subscriptions) target?.removeEventListener(type, listener);
+    if (frame) win.cancelAnimationFrame(frame);
+    win.clearTimeout(settleTimer);
+    restore();
+  };
 }
 
 function __ndw_toggleKeyboardDiagnostics() {
@@ -25794,62 +25951,6 @@ class __NdwDictionaryLinkSearchModal extends __ndw_obsidian.Modal {
       this.input.focus();
       this.input.select();
     }, 0);
-    this.setupMobileLayout();
-  }
-
-  setupMobileLayout() {
-    if (!__ndw_obsidian.Platform?.isMobile) return;
-    const modal = this.modalEl;
-    modal.addClass("ndw-dict-link-mobile");
-    const apply = () => {
-      if (!modal.isConnected) return;
-      const vv = window.visualViewport;
-      const viewportBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-      let inset = Math.max(0, window.innerHeight - viewportBottom);
-      const focused = document.activeElement === this.input || this.contentEl.contains(document.activeElement);
-      if (inset < 80 && focused) inset = Math.round(window.innerHeight * 0.37);
-      modal.style.setProperty("position", "fixed", "important");
-      modal.style.setProperty("top", "46px", "important");
-      modal.style.setProperty("bottom", `${inset + 8}px`, "important");
-      modal.style.setProperty("left", "8px", "important");
-      modal.style.setProperty("right", "8px", "important");
-      modal.style.setProperty("width", "auto", "important");
-      modal.style.setProperty("height", "auto", "important");
-      modal.style.setProperty("max-width", "none", "important");
-      modal.style.setProperty("max-height", "none", "important");
-      modal.style.setProperty("margin", "0", "important");
-      modal.style.setProperty("transform", "none", "important");
-      modal.style.setProperty("display", "flex", "important");
-      modal.style.setProperty("flex-direction", "column", "important");
-      this.contentEl.style.setProperty("display", "flex", "important");
-      this.contentEl.style.setProperty("flex-direction", "column", "important");
-      this.contentEl.style.setProperty("min-height", "0", "important");
-      this.contentEl.style.setProperty("overflow", "hidden", "important");
-      this.resultEl.style.setProperty("flex", "1", "important");
-      this.resultEl.style.setProperty("min-height", "0", "important");
-      this.resultEl.style.setProperty("max-height", "none", "important");
-    };
-    this._mobileApply = apply;
-    this._mobileListeners = [];
-    const listen = (target, type, fn) => {
-      target?.addEventListener?.(type, fn);
-      this._mobileListeners.push([target, type, fn]);
-    };
-    listen(window, "resize", apply);
-    listen(window.visualViewport, "resize", apply);
-    listen(window.visualViewport, "scroll", apply);
-    listen(this.input, "focus", apply);
-    listen(this.input, "blur", () => window.setTimeout(apply, 60));
-    apply();
-    window.setTimeout(apply, 100);
-    window.setTimeout(apply, 350);
-    window.setTimeout(apply, 700);
-  }
-
-  clearMobileLayout() {
-    for (const [target, type, fn] of this._mobileListeners || []) target?.removeEventListener?.(type, fn);
-    this._mobileListeners = [];
-    this._mobileApply = null;
   }
 
   async ensureIndex() {
@@ -25938,7 +26039,6 @@ class __NdwDictionaryLinkSearchModal extends __ndw_obsidian.Modal {
   onClose() {
     if (this.searchTimer) window.clearTimeout(this.searchTimer);
     this.searchTimer = null;
-    this.clearMobileLayout();
   }
 }
 
@@ -25999,6 +26099,7 @@ async function __ndw_openDictionaryProtocol(app, params) {
   const originalOnload = PluginClass.prototype.onload;
   PluginClass.prototype.onload = async function () {
     await originalOnload.apply(this, arguments);
+    if (__ndw_obsidian.Platform.isMobile) this.register(__ndw_installInputViewport(document));
     window.__ndwCardStateApp = this.app;
     this.addCommand({
       id: "insert-dictionary-link",

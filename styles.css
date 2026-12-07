@@ -1926,11 +1926,6 @@ body.is-mobile .modal.ndw-modal {
   height: 72vh !important;
   max-height: 72vh !important;
 }
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  top: 46px !important;
-  height: 50vh !important;
-  max-height: 50vh !important;
-}
 body.is-mobile .modal.ndw-modal .modal-content {
   max-height: none !important;
   flex: 1 1 auto !important;
@@ -1949,10 +1944,6 @@ body.is-mobile .modal.ndw-modal {
   flex-direction: column !important;
   margin: 0 auto !important;
 }
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  bottom: 37vh !important;
-  max-height: 55vh !important;
-}
 body.is-mobile .modal.ndw-modal .modal-content {
   max-height: none !important;
   flex: 1 1 auto !important;
@@ -1967,27 +1958,10 @@ body.is-mobile .modal.ndw-modal {
   height: 70vh !important;
   max-height: 70vh !important;
 }
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  bottom: 37vh !important;
-  height: 28vh !important;
-  max-height: 28vh !important;
-}
 
-/* Keyboard open: use the usable area above the keyboard, not only 28vh */
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  bottom: 37vh !important;
-  height: 55vh !important;
-  max-height: 55vh !important;
-}
 
-/* Use detected keyboard edge when available */
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  bottom: var(--ndw-mobile-keyboard-bottom, 37vh) !important;
-  height: var(--ndw-mobile-keyboard-height, 55vh) !important;
-  max-height: var(--ndw-mobile-keyboard-height, 55vh) !important;
-}
 
-/* Fill all available space between the top and keyboard */
+/* Default mobile window with the keyboard closed */
 body.is-mobile .modal.ndw-modal {
   position: fixed !important;
   top: 46px !important;
@@ -1999,12 +1973,6 @@ body.is-mobile .modal.ndw-modal {
   flex-direction: column !important;
   margin: 0 auto !important;
   overflow: hidden !important;
-}
-body.is-mobile .modal.ndw-modal:has(input:focus, textarea:focus) {
-  top: 46px !important;
-  bottom: var(--ndw-mobile-keyboard-bottom, 37vh) !important;
-  height: auto !important;
-  max-height: none !important;
 }
 body.is-mobile .modal.ndw-modal .modal-content {
   flex: 1 1 auto !important;
@@ -3991,6 +3959,34 @@ body.is-mobile .ndw-ency-core {
 .ndw-dict-link-word { font-weight: 600; }
 .ndw-dict-link-aliases { color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .ndw-dict-link-preview { color: var(--text-faint); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+
+/* Fit ND editors and pickers within the visible viewport on mobile. */
+body.is-mobile .ndw-input-viewport:is(.modal, .prompt) {
+  display: flex !important;
+  flex-direction: column !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+}
+body.is-mobile .ndw-input-viewport > :is(.modal-title, .prompt-input-container) {
+  flex: 0 0 auto !important;
+}
+body.is-mobile .ndw-input-viewport > :is(.modal-content, .modal-content.nd-definition-form, .prompt-results) {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow-y: auto !important;
+  overscroll-behavior-y: contain;
+}
+body.is-mobile .nd-add-definition-view.nd-definition-form.ndw-input-viewport {
+  max-height: var(--ndw-input-height) !important;
+  overflow-y: auto !important;
+  overscroll-behavior-y: contain;
+}
+body.is-mobile .ndw-input-viewport textarea:not([data-nd-inline="true"]) {
+  min-height: min(5em, calc(var(--ndw-input-height) * 0.35)) !important;
+  max-height: calc(var(--ndw-input-height) * 0.52) !important;
+  overflow-y: auto !important;
+}
 
 /* Dictionary-link search results: variable-height rows, never overlap */
 .ndw-dict-link-results {
