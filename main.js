@@ -1677,6 +1677,43 @@ var require_pxm_main = __commonJS({
     var manualNdMarker = import_view3.ViewPlugin.fromClass(NdLinkMarker, {
       decorations: (value) => value.decorations
     });
+    const __ndwNewlineFilter = import_state4.EditorState.transactionFilter.of((tr) => {
+      if (!tr.docChanged || tr.isUserEvent("input.paste")) return tr;
+      const state = tr.startState;
+      if (state.field(import_obsidian22.editorInfoField, false)?.getState?.()?.source === true) return tr;
+      const repairs = [];
+      tr.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
+        if (from !== to || inserted.lines < 2) return;
+        const newline = inserted.toString();
+        if (!newline.startsWith("\n")) return;
+        const line = state.doc.lineAt(from);
+        const column = from - line.from;
+        for (const match of line.text.matchAll(NDW_ND_MARKER_RE)) {
+          const [marker, word] = match;
+          const offset = column - match.index;
+          if (offset <= 0 || offset >= marker.length) continue;
+          const wordStart = "{{nd:".length;
+          const wordEnd = wordStart + word.length;
+          const markFrom = newFrom - offset;
+          const markTo = newTo + marker.length - offset;
+          if (markFrom < 0 || markTo > tr.newDoc.length || repairs.at(-1)?.to > markFrom ||
+              tr.newDoc.sliceString(markFrom, markTo) !== marker.slice(0, offset) + newline + marker.slice(offset)) return;
+          const before = offset <= wordStart ? "" : offset >= wordEnd ? marker : marker.slice(wordStart, offset);
+          const after = offset <= wordStart ? marker : offset >= wordEnd ? "" : marker.slice(offset, wordEnd);
+          repairs.push({ from: markFrom, to: markTo, insert: before + newline + after,
+            oldCursor: newTo, cursorOffset: before.length + inserted.length });
+          break;
+        }
+      });
+      if (!repairs.length) return tr;
+      const changes = import_state4.ChangeSet.of(repairs, tr.newDoc.length);
+      const cursorAfterNewline = new Map(repairs.map((repair) => [repair.oldCursor, changes.mapPos(repair.from, -1) + repair.cursorOffset]));
+      const selection = import_state4.EditorSelection.create(tr.newSelection.ranges.map((range) => {
+        const cursor = range.empty ? cursorAfterNewline.get(range.head) : undefined;
+        return cursor === undefined ? range.map(changes) : import_state4.EditorSelection.cursor(cursor);
+      }), tr.newSelection.mainIndex);
+      return [tr, { changes, selection, sequential: true }];
+    });
     const __ndwBlockHiddenDelimiter = (view, key) => {
       try {
         if (view.dom.closest(".markdown-source-view")?.classList.contains("is-source")) return false;
@@ -1744,7 +1781,7 @@ var require_pxm_main = __commonJS({
       } catch {}
       return block ? [] : tr;
     });
-    globalThis.__ndwManualLinkExtension = [manualLinkMarker, manualNdMarker, __ndwDeleteKeyGuard, __ndwDeleteFilter];
+    globalThis.__ndwManualLinkExtension = [manualLinkMarker, manualNdMarker, __ndwDeleteKeyGuard, __ndwDeleteFilter, __ndwNewlineFilter];
     function getMarkedWordUnderCursor(editor) {
       const currWord = getWordByOffset(editor.posToOffset(editor.getCursor()));
       return normaliseWord(currWord);
@@ -8796,7 +8833,7 @@ async function searchRelatedVaultNotes(app, bridge, query) {
   const candidates = new Map();
   const roots = __ndw_recentDefinitionRoots();
   const add = (label, path, aliasHit) => {
-    if (!path || /^file:|^\/|^[a-z]:[\\/]/iu.test(path) || path.startsWith(__NDW_PASSAGE_PREFIX) ||
+    if (!path || /^file:|^\/|^[a-z]:[\\/]/iu.test(path) || (path.startsWith(`${__NDW_SYSTEM_ROOT}/`) || __ndw_isPassageStatePath(path)) ||
       roots.some((root) => isInsideFolder3(path, root))) return;
     const target = path.replace(/\.md$/iu, "");
     const value = `[[${target}${target === label ? "" : `|${label}`}]]`;
@@ -16969,17 +17006,11 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
   }
   async backupShardBeforeRepair(file) {
     try {
-      const dir = this.manifest && this.manifest.dir;
-      if (!dir)
-        return null;
       const adapter = this.app.vault.adapter;
-      const folder = `${dir}/backups/shard-repair`;
-      const target = `${folder}/${Date.now()}-${file.name}`;
+      const folder = `${__NDW_STATE_ROOT}/分片修复备份`;
+      const target = `${folder}/${Date.now()}-${file.name}.bak`;
       const content = await adapter.read(file.path);
-      try {
-        await adapter.mkdir(folder, true);
-      } catch (error) {
-      }
+      await __ndw_ensureStateFolder(adapter, folder);
       await adapter.write(target, content);
       return target;
     } catch (error) {
@@ -17253,8 +17284,37 @@ function __ndw_scanNotes(app) {
   return notes;
 }
 
-const __NDW_STATE_ROOT = ".obsidian/plugins/note-definitions-pxm";
-const __NDW_PROGRESS_PATH = "WeRead/nd-weread-progress.md";
+const __NDW_LEGACY_STATE_ROOT = ".obsidian/plugins/note-definitions-pxm";
+const __NDW_SYSTEM_ROOT = "Attachments_all/插件系统文件";
+const __NDW_STATE_ROOT = `${__NDW_SYSTEM_ROOT}/ND`;
+
+async function __ndw_ensureStateFolder(adapter, subfolder = __NDW_STATE_ROOT) {
+  for (const folder of new Set(["Attachments_all", __NDW_SYSTEM_ROOT, __NDW_STATE_ROOT, subfolder])) {
+    if (await adapter.exists(folder)) continue;
+    try { await adapter.mkdir(folder); }
+    catch (error) { if (!(await adapter.exists(folder))) throw error; }
+  }
+}
+
+async function __ndw_listStateFiles(adapter, folders) {
+  const groups = await Promise.all(folders.map(async (folder) =>
+    await adapter.exists(folder) ? (await adapter.list(folder)).files : []));
+  return groups.flat();
+}
+
+function __ndw_stateFilename(path) {
+  return path.split("/").at(-1);
+}
+
+async function __ndw_readFirstState(adapter, paths) {
+  for (const path of paths) {
+    if (!(await adapter.exists(path))) continue;
+    const raw = await adapter.read(path);
+    if (raw) return raw;
+  }
+  return null;
+}
+const __NDW_PROGRESS_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.md`;
 const __NDW_PROGRESS_JSON_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.json`;
 
 function __ndw_highlightKey(highlight) {
@@ -17266,7 +17326,7 @@ function __ndw_highlightKey(highlight) {
   ].join(":");
 }
 
-const __NDW_SMEAR_COUNTS_PREFIX = "WeRead/nd-weread-smear-counts-";
+const __NDW_SMEAR_COUNTS_PREFIX = `${__NDW_STATE_ROOT}/nd-weread-smear-counts-`;
 const __ndwSmearCountFiles = new Map();
 let __ndwSmearCountQueue = Promise.resolve();
 
@@ -17316,16 +17376,23 @@ async function __ndw_readSmearCountFile(adapter, path) {
 function __ndw_loadSmearCounts(app) {
   return __ndw_queueSmearCounts(async () => {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists("WeRead"))) return;
-    const { files } = await adapter.list("WeRead");
-    const paths = files.filter((path) => path.startsWith(__NDW_SMEAR_COUNTS_PREFIX) && path.endsWith(".md"));
-    await Promise.all(paths.map(async (path) => {
+    const files = await __ndw_listStateFiles(adapter, [__NDW_STATE_ROOT, "WeRead"]);
+    const paths = files.filter((path) => /^nd-weread-smear-counts-[\w.-]+\.md$/u.test(__ndw_stateFilename(path)));
+    const grouped = new Map();
+    for (const path of paths) {
       try {
-        __ndwSmearCountFiles.set(path, await __ndw_readSmearCountFile(adapter, path));
+        const name = __ndw_stateFilename(path);
+        const counts = grouped.get(name) || new Map();
+        for (const [key, count] of await __ndw_readSmearCountFile(adapter, path)) {
+          counts.set(key, Math.max(count, counts.get(key) || 0));
+        }
+        grouped.set(name, counts);
       } catch (error) {
         console.warn("[note-definitions] WeRead smear counts read failed", error);
       }
-    }));
+    }
+    __ndwSmearCountFiles.clear();
+    for (const [name, counts] of grouped) __ndwSmearCountFiles.set(name, counts);
     document.querySelectorAll(".ndw-weread-smear-count").forEach(__ndw_updateSmearCountLabel);
   }).catch((error) => console.warn("[note-definitions] WeRead smear counts load failed", error));
 }
@@ -17335,17 +17402,19 @@ function __ndw_recordSmearCount(app, key) {
     const adapter = app.vault.adapter;
     const device = __ndw_deviceId().replace(/[^\w.-]+/gu, "-");
     const path = `${__NDW_SMEAR_COUNTS_PREFIX}${device}.md`;
-    if (!(await adapter.exists("WeRead"))) {
-      try { await adapter.mkdir("WeRead"); }
-      catch (error) { if (!(await adapter.exists("WeRead"))) throw error; }
+    await __ndw_ensureStateFolder(adapter);
+    const name = __ndw_stateFilename(path);
+    const counts = new Map(__ndwSmearCountFiles.get(name));
+    for (const candidate of [path, `WeRead/${name}`]) {
+      if (!(await adapter.exists(candidate))) continue;
+      for (const [item, count] of await __ndw_readSmearCountFile(adapter, candidate)) {
+        counts.set(item, Math.max(count, counts.get(item) || 0));
+      }
     }
-    const counts = await adapter.exists(path)
-      ? await __ndw_readSmearCountFile(adapter, path)
-      : new Map(__ndwSmearCountFiles.get(path));
     counts.set(key, (counts.get(key) || 0) + 1);
     const data = JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }, null, 2);
     await adapter.write(path, ["# ND 微信读书涂抹次数", "", "```json", data, "```", ""].join("\n"));
-    __ndwSmearCountFiles.set(path, counts);
+    __ndwSmearCountFiles.set(name, counts);
     document.querySelectorAll(".ndw-weread-smear-count").forEach(__ndw_updateSmearCountLabel);
   });
 }
@@ -17524,11 +17593,12 @@ function __ndw_getWeReadScreen() {
 
 function __ndw_progressDevicePath() {
   const id = __ndw_deviceId().replace(/[^\w.-]+/gu, "-");
-  return `WeRead/nd-weread-progress-v2-${id}.md`;
+  return `${__NDW_STATE_ROOT}/nd-weread-progress-v2-${id}.md`;
 }
 
 function __ndw_isDeviceProgressPath(path) {
-  return /^WeRead\/nd-weread-progress-[\w.-]+\.md$/u.test(path);
+  return typeof path === "string" && (path.startsWith("WeRead/") || path.startsWith(`${__NDW_STATE_ROOT}/`)) &&
+    /^nd-weread-progress-[\w.-]+\.md$/u.test(__ndw_stateFilename(path));
 }
 
 function __ndw_compareBookmarks(a, b) {
@@ -17588,10 +17658,11 @@ async function __ndw_readProgressState(adapter, path) {
 
 async function __ndw_loadProgress(app) {
   const adapter = app.vault.adapter;
-  const paths = new Set([__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH, __ndw_progressDevicePath()]);
+  const paths = new Set([__NDW_PROGRESS_PATH, __NDW_PROGRESS_JSON_PATH, __ndw_progressDevicePath(),
+    "WeRead/nd-weread-progress.md", "WeRead/nd-weread-progress.json", `${__NDW_LEGACY_STATE_ROOT}/nd-weread-progress.json`]);
   try {
-    const listing = await adapter.list("WeRead");
-    for (const path of listing?.files || []) {
+    const files = await __ndw_listStateFiles(adapter, [__NDW_STATE_ROOT, "WeRead"]);
+    for (const path of files) {
       if (__ndw_isDeviceProgressPath(path)) paths.add(path);
     }
   } catch {}
@@ -17613,7 +17684,8 @@ function __ndw_saveBookmark(app, notePath, key, scrollTop) {
   const queued = __ndwProgressWriteChain.then(async () => {
     const adapter = app.vault.adapter;
     const path = __ndw_progressDevicePath();
-    const own = await __ndw_readProgressState(adapter, path);
+    const own = __ndw_mergeProgressStates((await Promise.all([path, `WeRead/${__ndw_stateFilename(path)}`]
+      .map((candidate) => __ndw_readProgressState(adapter, candidate)))).filter(Boolean));
     const current = await __ndw_loadProgress(app);
     const previous = __ndw_bookmarkFor(current, notePath);
     if (previous?.revision && previous.lastHighlightKey === key) return previous;
@@ -17635,13 +17707,7 @@ function __ndw_saveBookmark(app, notePath, key, scrollTop) {
       lastScrollTop: bookmark.lastScrollTop,
       bookmarks: { ...own?.bookmarks, [notePath]: bookmark }
     };
-    if (!(await adapter.exists("WeRead"))) {
-      try {
-        await adapter.mkdir("WeRead");
-      } catch (error) {
-        if (!(await adapter.exists("WeRead"))) throw error;
-      }
-    }
+    await __ndw_ensureStateFolder(adapter);
     const markdown = `# ND 微信读书进度\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(next, null, 2)}\n\`\`\`\n`;
     await adapter.write(path, markdown);
     return bookmark;
@@ -17668,11 +17734,11 @@ async function __ndw_loadHighlightFavorites(app) {
   if (__ndwHighlightFavoritesCache) return __ndwHighlightFavoritesCache;
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists(__NDW_HL_FAVORITES_PATH))) {
+    const raw = await __ndw_readFirstState(adapter, [__NDW_HL_FAVORITES_PATH, `WeRead/nd-weread-highlight-favorites.md`, `${__NDW_LEGACY_STATE_ROOT}/nd-weread-highlight-favorites.md`]);
+    if (!raw) {
       __ndwHighlightFavoritesCache = {};
       return __ndwHighlightFavoritesCache;
     }
-    const raw = await adapter.read(__NDW_HL_FAVORITES_PATH);
     const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
     const parsed = JSON.parse(fenced ? fenced[1] : raw);
     __ndwHighlightFavoritesCache = parsed && typeof parsed === "object" ? parsed : {};
@@ -17690,7 +17756,7 @@ function __ndw_highlightFavorites() {
 async function __ndw_saveHighlightFavorites(app) {
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists("WeRead"))) await adapter.mkdir("WeRead").catch(() => {});
+    await __ndw_ensureStateFolder(adapter);
     const markdown = `# 微信读书高亮收藏\n\n> 由 note-definitions-pxm 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(__ndw_highlightFavorites(), null, 2)}\n\`\`\`\n`;
     await adapter.write(__NDW_HL_FAVORITES_PATH, markdown);
   } catch (error) {
@@ -17714,11 +17780,11 @@ async function __ndw_loadRandomExclusions(app, force = false) {
   if (__ndwRandomExclusionsCache && !force) return __ndwRandomExclusionsCache;
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists(__NDW_RANDOM_EXCLUSIONS_PATH))) {
+    const raw = await __ndw_readFirstState(adapter, [__NDW_RANDOM_EXCLUSIONS_PATH, `WeRead/nd-weread-random-exclusions.md`, `${__NDW_LEGACY_STATE_ROOT}/nd-weread-random-exclusions.md`]);
+    if (!raw) {
       __ndwRandomExclusionsCache = [];
       return __ndwRandomExclusionsCache;
     }
-    const raw = await adapter.read(__NDW_RANDOM_EXCLUSIONS_PATH);
     const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(raw);
     const parsed = JSON.parse(fenced ? fenced[1] : raw);
     __ndwRandomExclusionsCache = Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : [];
@@ -17737,7 +17803,7 @@ async function __ndw_saveRandomExclusions(app, paths) {
   __ndwRandomExclusionsCache = [...new Set(paths)];
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists("WeRead"))) await adapter.mkdir("WeRead").catch(() => {});
+    await __ndw_ensureStateFolder(adapter);
     const markdown = `# 微信读书随机浏览排除书目\n\n> 由 note-definitions-pxm 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(__ndwRandomExclusionsCache, null, 2)}\n\`\`\`\n`;
     await adapter.write(__NDW_RANDOM_EXCLUSIONS_PATH, markdown);
   } catch (error) {
@@ -17745,8 +17811,8 @@ async function __ndw_saveRandomExclusions(app, paths) {
   }
 }
 
-const __NDW_HL_BROWSER_PROGRESS_PATH = "WeRead/nd-weread-card-progress.md";
-const __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH = `${__NDW_STATE_ROOT}/nd-weread-card-progress.md`;
+const __NDW_HL_BROWSER_PROGRESS_PATH = `${__NDW_STATE_ROOT}/nd-weread-card-progress.md`;
+const __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH = `${__NDW_LEGACY_STATE_ROOT}/nd-weread-card-progress.md`;
 let __ndwHlBrowserProgressCache = null;
 
 async function __ndw_loadHighlightBrowserProgress(app, force = false) {
@@ -17754,7 +17820,7 @@ async function __ndw_loadHighlightBrowserProgress(app, force = false) {
   try {
     const adapter = app.vault.adapter;
     let raw = null;
-    for (const path of [__NDW_HL_BROWSER_PROGRESS_PATH, __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH]) {
+    for (const path of [__NDW_HL_BROWSER_PROGRESS_PATH, "WeRead/nd-weread-card-progress.md", __NDW_HL_BROWSER_PROGRESS_LEGACY_PATH]) {
       if (!(await adapter.exists(path))) continue;
       raw = await adapter.read(path);
       if (raw) break;
@@ -17782,7 +17848,7 @@ function __ndwHighlightBrowserProgress() {
 async function __ndw_saveHighlightBrowserProgress(app) {
   try {
     const adapter = app.vault.adapter;
-    if (!(await adapter.exists("WeRead"))) await adapter.mkdir("WeRead").catch(() => {});
+    await __ndw_ensureStateFolder(adapter);
     const markdown = `# 微信读书卡片浏览进度\n\n> 由 note-definitions-pxm 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(__ndwHighlightBrowserProgress(), null, 2)}\n\`\`\`\n`;
     await adapter.write(__NDW_HL_BROWSER_PROGRESS_PATH, markdown);
   } catch (error) {
@@ -19636,7 +19702,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     if (this.progressRefs.length) return;
     for (const type of ["create", "modify"]) {
       this.progressRefs.push(this.app.vault.on(type, (file) => {
-        if (file?.path?.startsWith("WeRead/nd-weread-progress-v2-") && file.path !== __ndw_progressDevicePath()) {
+        if (__ndw_isDeviceProgressPath(file?.path) && file.path !== __ndw_progressDevicePath()) {
           void this.syncProgressFromDisk();
         }
       }));
@@ -21190,56 +21256,81 @@ const __NDW_CARD_VIEW_KEY = "ndw-concept-card-views-v1";
 const __NDW_CARD_RATING_KEY = "ndw-concept-card-ratings-v1";
 const __NDW_CARD_TOMBSTONE_KEY = "ndw-concept-card-star-tombstones-v1";
 const __NDW_TERM_TIMES_KEY = "ndw-term-times-v1";
-const __NDW_CARD_STATE_TMP_PATH = "Attachments_all/.nd-card-state.tmp";
-const __NDW_CARD_STATE_PATH = "Attachments_all/nd-card-state.md";
-const __NDW_CARD_STATE_JSON_PATH = "Attachments_all/nd-card-state.json";
+const __NDW_CARD_STATE_TMP_PATH = `${__NDW_STATE_ROOT}/.nd-card-state.tmp`;
+const __NDW_CARD_STATE_PATH = `${__NDW_STATE_ROOT}/nd-card-state.md`;
+const __NDW_CARD_STATE_JSON_PATH = `${__NDW_STATE_ROOT}/nd-card-state.json`;
 const __NDW_LEGACY_CARD_STATE_PATHS = [
-  `${__NDW_STATE_ROOT}/nd-card-state.md`,
-  `${__NDW_STATE_ROOT}/nd-card-state.json`,
+  "Attachments_all/nd-card-state.md",
+  "Attachments_all/nd-card-state.json",
+  `${__NDW_LEGACY_STATE_ROOT}/nd-card-state.md`,
+  `${__NDW_LEGACY_STATE_ROOT}/nd-card-state.json`,
   "WeRead/nd-card-state.md",
   "WeRead/nd-card-state.json"
 ];
 
+function __ndw_isLegacyStateFile(path) {
+  const name = __ndw_stateFilename(path);
+  if (/^nd-(?:card-state|recents)\.(?:md|json)$/u.test(name) ||
+      /^nd-delete-backup-[^/]+\.json$/u.test(name)) return true;
+  return /^nd-passage-cards-[\w.-]+\.md$/u.test(name) ||
+    /^nd-weread-(?:progress(?:-[\w.-]+)?|card-progress|smear-counts-[\w.-]+|highlight-favorites|random-exclusions)\.(?:md|json)$/u.test(name);
+}
+
 async function __ndw_migrateLegacyStateFiles(app) {
   const adapter = app.vault.adapter;
-  const pairs = [
-    [__NDW_PROGRESS_JSON_PATH, __NDW_PROGRESS_PATH],
-    ["WeRead/nd-weread-progress.json", __NDW_PROGRESS_PATH],
-    ["WeRead/nd-weread-highlight-favorites.md", __NDW_HL_FAVORITES_PATH],
-    [__NDW_HL_BROWSER_PROGRESS_LEGACY_PATH, __NDW_HL_BROWSER_PROGRESS_PATH],
-    [".obsidian/plugins/note-definitions-pxm/nd-card-state.md", __NDW_CARD_STATE_PATH],
-    [".obsidian/plugins/note-definitions-pxm/nd-card-state.json", __NDW_CARD_STATE_JSON_PATH],
-    ["WeRead/nd-card-state.md", __NDW_CARD_STATE_PATH],
-    ["WeRead/nd-card-state.json", __NDW_CARD_STATE_JSON_PATH],
-    ["WeRead/nd-weread-random-exclusions.md", __NDW_RANDOM_EXCLUSIONS_PATH],
-    ["WeRead/.nd-card-state.tmp", __NDW_CARD_STATE_TMP_PATH]
-  ];
-  for (const [oldPath, newPath] of pairs) {
-    try {
-      if (!(await adapter.exists(oldPath))) continue;
-      if (!(await adapter.exists(newPath))) {
-        const data = await adapter.read(oldPath);
-        await adapter.write(newPath, data);
-      }
-      await adapter.remove(oldPath);
-    } catch (error) {
-      console.warn("[note-definitions] state migration failed", oldPath, error);
-    }
-  }
   try {
-    const listing = await adapter.list("WeRead");
-    for (const file of listing.files || []) {
-      if (!/\/nd-delete-backup-[^/]+\.json$/u.test(file)) continue;
-      const target = `${__NDW_STATE_ROOT}/${file.split("/").pop()}`;
+    await __ndw_ensureStateFolder(adapter);
+    const files = await __ndw_listStateFiles(adapter, ["Attachments_all", "WeRead", __NDW_LEGACY_STATE_ROOT]);
+    for (const oldPath of files) {
+      if (!__ndw_isLegacyStateFile(oldPath)) continue;
+      const target = `${__NDW_STATE_ROOT}/${__ndw_stateFilename(oldPath)}`;
       try {
-        if (!(await adapter.exists(target))) await adapter.rename(file, target);
-        else await adapter.remove(file);
+        // A collision may be an unsynced edit from another device. Keep both versions.
+        if (!(await adapter.exists(target))) await adapter.rename(oldPath, target);
+        else if (oldPath === "Attachments_all/nd-recents.md") await __ndw_migrateRecentsCollision(adapter, oldPath, target);
       } catch (error) {
-        console.warn("[note-definitions] delete-backup migration failed", file, error);
+        console.warn("[note-definitions] state migration failed", oldPath, error);
       }
     }
   } catch (error) {
-    console.warn("[note-definitions] delete-backup listing failed", error);
+    console.warn("[note-definitions] state migration listing failed", error);
+  }
+}
+
+async function __ndw_migrateRecentsCollision(adapter, oldPath, target) {
+  const currentRaw = await adapter.read(target);
+  const legacyRaw = await adapter.read(oldPath);
+  const current = JSON.parse(__ndw_fencedJsonPayload(currentRaw) ?? currentRaw);
+  const legacy = JSON.parse(__ndw_fencedJsonPayload(legacyRaw) ?? legacyRaw);
+  const removed = Object.create(null);
+  for (const data of [current, legacy]) {
+    for (const [key, at] of Object.entries(data.removed || {})) {
+      removed[key] = Math.max(Number(at) || 0, removed[key] || 0);
+    }
+  }
+  const merged = { removed };
+  const time = (entry) => Number(entry?.createdAt ?? entry?.at) || 0;
+  for (const field of ["visits", "creations"]) {
+    const existing = Array.isArray(current[field]) ? current[field] : [];
+    const old = Array.isArray(legacy[field]) ? legacy[field] : [];
+    const cutoff = existing.reduce((latest, entry) => Math.max(latest, time(entry)), 0);
+    const byTitle = new Map();
+    for (const entry of [...existing, ...old.filter((item) => time(item) >= cutoff)]) {
+      const title = __ndw_norm(entry?.word);
+      if (title && !__ndw_recentRemoved(merged, entry) && time(entry) >= time(byTitle.get(title))) {
+        byTitle.set(title, entry);
+      }
+    }
+    merged[field] = [...byTitle.values()].sort((a, b) => time(b) - time(a)).slice(0, 100);
+  }
+  const folder = `${__NDW_STATE_ROOT}/迁移备份`;
+  await __ndw_ensureStateFolder(adapter, folder);
+  const stamp = Date.now();
+  await adapter.write(`${folder}/最近记录-${stamp}-合并前.bak`, currentRaw);
+  if (await adapter.read(target) !== currentRaw || await adapter.read(oldPath) !== legacyRaw) return;
+  await adapter.write(target, __ndw_recentsMarkdown(merged));
+  if (await adapter.read(oldPath) === legacyRaw) {
+    await adapter.rename(oldPath, `${folder}/最近记录-${stamp}-旧路径.bak`);
   }
 }
 let __ndwCardStateCache = null;
@@ -21454,8 +21545,7 @@ async function __ndw_writeCardStateNow() {
       __ndwCardStateWriteAgain = false;
       const state = __ndwCardStateCache;
       if (!state) break;
-      const stateDir = __NDW_CARD_STATE_PATH.split("/").slice(0, -1).join("/");
-      if (stateDir && !(await app.vault.adapter.exists(stateDir))) await app.vault.adapter.mkdir(stateDir).catch(() => {});
+      await __ndw_ensureStateFolder(app.vault.adapter);
       const markdown = `# ND 概念卡片状态\n\n> 由 note-definitions-pxm 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(state, null, 2)}\n\`\`\`\n`;
       __ndwLocalCardStatePayload = markdown;
       await app.vault.adapter.write(__NDW_CARD_STATE_TMP_PATH, markdown);
@@ -21543,18 +21633,22 @@ function __ndw_recordTermTime(word, at = Date.now(), source = "created") {
   return times[key];
 }
 
-const __NDW_RECENTS_PATH = "Attachments_all/nd-recents.md";
-const __NDW_RECENTS_JSON_PATH = "Attachments_all/nd-recents.json";
+const __NDW_RECENTS_PATH = `${__NDW_STATE_ROOT}/nd-recents.md`;
+const __NDW_RECENTS_JSON_PATH = `${__NDW_STATE_ROOT}/nd-recents.json`;
 let __ndwRecentsCache = null;
 let __ndwRecentsWriteTimer = null;
 let __ndwRecentsWrite = null;
+
+function __ndw_recentsMarkdown(data) {
+  return `# ND 最近访问与创建记录\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
+}
 
 async function __ndw_readRecentsFile(app) {
   const adapter = app?.vault?.adapter;
   const empty = { data: { visits: [], creations: [], removed: {} }, sourcePath: null };
   if (!adapter) return empty;
   try {
-    for (const path of [__NDW_RECENTS_PATH, __NDW_RECENTS_JSON_PATH]) {
+    for (const path of [__NDW_RECENTS_PATH, __NDW_RECENTS_JSON_PATH, "Attachments_all/nd-recents.md", "Attachments_all/nd-recents.json"]) {
       if (!(await adapter.exists(path))) continue;
       const raw = await adapter.read(path);
       if (!raw) continue;
@@ -21595,8 +21689,9 @@ function __ndw_writeRecentsSoon(app) {
     data.creations = data.creations.filter((item) => !__ndw_recentRemoved(data, item));
     const cutoff = Date.now() - 7 * 864e5;
     data.removed = Object.fromEntries(Object.entries(data.removed).filter(([, at]) => Number(at) >= cutoff));
-    const markdown = `# ND 最近访问与创建记录\n\n> 由 Note-Definitions_PXM 自动维护，请勿编辑。\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
+    const markdown = __ndw_recentsMarkdown(data);
     const write = Promise.resolve(__ndwRecentsWrite)
+      .then(() => __ndw_ensureStateFolder(adapter))
       .then(() => adapter.write(__NDW_RECENTS_PATH, markdown))
       .catch((error) => console.warn("[note-definitions] recents sync save failed", error));
     __ndwRecentsWrite = write;
@@ -23058,8 +23153,12 @@ async function __ndw_openConceptCardsView(app) {
 
 const __NDW_PASSAGE_VIEW = "ndw-passage-cards";
 const __NDW_PASSAGE_MANAGE_VIEW = "ndw-passage-card-management";
-const __NDW_PASSAGE_FOLDER = "Attachments_all";
-const __NDW_PASSAGE_PREFIX = `${__NDW_PASSAGE_FOLDER}/nd-passage-cards-`;
+const __NDW_PASSAGE_PREFIX = `${__NDW_STATE_ROOT}/nd-passage-cards-`;
+
+function __ndw_isPassageStatePath(path) {
+  return typeof path === "string" && (path.startsWith(__NDW_PASSAGE_PREFIX) || path.startsWith("Attachments_all/nd-passage-cards-")) &&
+    /^nd-passage-cards-[\w.-]+\.md$/u.test(__ndw_stateFilename(path));
+}
 const __NDW_PASSAGE_CHANGED = "ndw-passage-cards-changed";
 
 function __ndw_passageId() {
@@ -23097,9 +23196,8 @@ class __NdwPassageDeck {
   refresh() {
     if (this.refreshPending) return this.refreshPending;
     this.refreshPending = this.enqueue(async () => {
-      const { files } = await this.adapter.exists(__NDW_PASSAGE_FOLDER)
-        ? await this.adapter.list(__NDW_PASSAGE_FOLDER) : { files: [] };
-      const paths = files.filter((path) => path.startsWith(__NDW_PASSAGE_PREFIX) && path.endsWith(".md")).sort();
+      const files = await __ndw_listStateFiles(this.adapter, [__NDW_STATE_ROOT, "Attachments_all"]);
+      const paths = files.filter(__ndw_isPassageStatePath).sort();
       const current = new Map();
       const updated = [];
       let changed = paths.length !== this.journals.size;
@@ -23141,6 +23239,8 @@ class __NdwPassageDeck {
 
   getAppendedReviews(journals, paths) {
     const appended = [];
+    const names = Array.from(journals.keys(), __ndw_stateFilename);
+    if (new Set(names).size !== names.length) return null;
     for (const path of paths) {
       // Older device files may be very large and may replace or truncate their history.
       if (!/-shard-[0-9a-f]{2}\.md$/u.test(path)) return null;
@@ -23173,6 +23273,13 @@ class __NdwPassageDeck {
       return summaries.get(id);
     };
     const events = [];
+    const seenByName = new Map();
+    const duplicateNames = new Set();
+    for (const path of this.journals.keys()) {
+      const name = __ndw_stateFilename(path);
+      if (seenByName.has(name)) duplicateNames.add(name);
+      else seenByName.set(name, new Set());
+    }
     let processed = 0;
     for (const path of [...this.journals.keys()].sort()) {
       const { state } = this.journals.get(path);
@@ -23192,7 +23299,17 @@ class __NdwPassageDeck {
         const item = summary(star.id);
         if (star.at >= item.starredAt) Object.assign(item, { starred: star.active, starredAt: star.at });
       }
-      for (const event of state.events) if (event?.id && event.at) events.push(event);
+      const name = __ndw_stateFilename(path);
+      const seen = duplicateNames.has(name) ? seenByName.get(name) : null;
+      for (const event of state.events) {
+        if (!event?.id || !event.at) continue;
+        if (seen) {
+          const key = JSON.stringify([event.id, event.type, event.at]);
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        events.push(event);
+      }
     }
     for (const event of events.sort((a, b) => a.at - b.at)) {
       if (++processed % 4096 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -23235,8 +23352,7 @@ class __NdwPassageDeck {
   async change(id, update, apply) {
     if (!this.loaded) await this.refresh();
     return this.enqueue(async () => {
-      if (!(await this.adapter.exists(__NDW_PASSAGE_FOLDER)))
-        await this.adapter.mkdir(__NDW_PASSAGE_FOLDER);
+      await __ndw_ensureStateFolder(this.adapter);
       const path = this.shardPath(id);
       const previous = this.journals.get(path);
       const stat = await this.adapter.stat(path);
@@ -23511,7 +23627,7 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
     const refresh = () => void this.deck.refresh().catch((error) => console.warn("[note-definitions] paragraph card sync failed", error));
     for (const event of ["create", "modify", "delete", "rename"]) {
       this.registerEvent(this.app.vault.on(event, (file, oldPath) => {
-        if ([file?.path, oldPath].some((path) => path?.startsWith(__NDW_PASSAGE_PREFIX))) refresh();
+        if ([file?.path, oldPath].some((path) => __ndw_isPassageStatePath(path))) refresh();
       }));
     }
     this.registerInterval(window.setInterval(refresh, 5000));
