@@ -8286,7 +8286,7 @@ function mergeCreationReaders(a, b) {
 
 // src/scalability/recent-creations-list.ts
 var nextListId = 0;
-function mountRecentCreationsList(list, history, days, open) {
+function mountRecentCreationsList(list, read, open, emptyText, statusText) {
   const doc = list.ownerDocument;
   const win = doc.defaultView;
   const id = `nd-created-${++nextListId}`;
@@ -8297,17 +8297,25 @@ function mountRecentCreationsList(list, history, days, open) {
   accessibleLabel.textContent = "\u6700\u8FD1\u521B\u5EFA\u8BCD\u6761";
   list.parentNode?.insertBefore(accessibleLabel, list);
   list.setAttribute("aria-labelledby", accessibleLabel.id);
+  let status;
+  if (statusText) {
+    status = doc.createElement("p");
+    status.className = "nd-ency-created-status";
+    status.id = id + "-status";
+    status.textContent = statusText;
+    list.parentNode?.insertBefore(status, list);
+    list.setAttribute("aria-describedby", status.id);
+  }
   list.tabIndex = 0;
   const spacer = doc.createElement("div");
   spacer.className = "nd-ency-created-spacer";
   list.appendChild(spacer);
   let rowHeight = 64, active = 0, frame = 0, disposed = false;
   let lastStart = -1, lastCount = -1;
-  const read = history.reader(days);
   const total = read(0, 0).total;
   if (!total) {
     spacer.className = "nd-ency-empty";
-    spacer.textContent = history.emptyText || "此时间范围暂无创建记录";
+    spacer.textContent = emptyText;
   }
   const render = () => {
     frame = 0;
@@ -8337,8 +8345,6 @@ function mountRecentCreationsList(list, history, days, open) {
       row.setAttribute("aria-posinset", String(position + 1));
       row.setAttribute("aria-setsize", String(total));
       row.setAttribute("aria-selected", String(position === active));
-      row.title = `${item.word}
-\u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(item.createdAt).toLocaleString()}`;
       row.style.top = `${position * rowHeight}px`;
       row.style.height = `${rowHeight}px`;
       const name = doc.createElement("span");
@@ -8397,6 +8403,8 @@ function mountRecentCreationsList(list, history, days, open) {
     list.removeEventListener("keydown", keydown);
     spacer.remove();
     accessibleLabel.remove();
+    status?.remove();
+    if (status) list.removeAttribute("aria-describedby");
     list.removeAttribute("aria-activedescendant");
   };
 }
@@ -8576,11 +8584,16 @@ var BookSearchController = class {
   mountCreations(list, native, days, open) {
     let disposed = false, unmount;
     const provider = this.provider, revision = this.revision, directory = this.directory(), nativeRead = native.reader(days, __ndw_recentTitle);
-    const mount = (read) => mountRecentCreationsList(list, {
-      reader: () => read,
-      emptyText: !__ndwRecentTitlesComplete ? "正在校验词条和创建记录…" :
-        days < 7 ? "此时间范围暂无创建记录，可扩大时间范围" : "近 7 天暂无创建记录"
-    }, days, open);
+    const mount = (read) => {
+      const emptyText = __ndwRecentTitlesComplete ? "暂无创建记录" : "正在校验词条和创建记录…";
+      if (__ndwRecentTitlesComplete && read(0, 0).total === 0) {
+        const historyRead = native.reader(null, __ndw_recentTitle);
+        if (historyRead(0, 0).total > 0) {
+          return mountRecentCreationsList(list, historyRead, open, emptyText, `近 ${days} 天无新增，显示最近创建的词条`);
+        }
+      }
+      return mountRecentCreationsList(list, read, open, emptyText);
+    };
     unmount = mount(nativeRead);
     if (!(provider == null ? void 0 : provider.recentCreations) || !directory)
       return unmount;
@@ -16141,6 +16154,7 @@ var AdaptiveBackgroundTaskScheduler = class {
 
 // src/scalability/recent-creations.ts
 var DAY = 864e5;
+var MAX_RECENT_CREATIONS = 100;
 var key = (word) => word.trim().normalize("NFKC").toLowerCase();
 var RecentCreations = class {
   constructor(saved, now2 = () => Date.now(), removals = {}) {
@@ -16156,11 +16170,11 @@ var RecentCreations = class {
     this.prune();
   }
   prune() {
-    const cutoff = this.now() - 7 * DAY;
-    const retained = this.records.filter((item) => item.createdAt >= cutoff);
-    if (retained.length !== this.records.length)
+    this.records.sort((a, b) => b.createdAt - a.createdAt || a.word.localeCompare(b.word));
+    if (this.records.length > MAX_RECENT_CREATIONS) {
+      this.records.length = MAX_RECENT_CREATIONS;
       this.sorted = null;
-    this.records = retained.sort((a, b) => b.createdAt - a.createdAt).slice(0, 100);
+    }
   }
   add(word) {
     this.prune();
@@ -16170,22 +16184,22 @@ var RecentCreations = class {
     this.sorted = null;
     return item;
   }
-  merge(items) {
-    const cutoff = this.now() - 7 * DAY;
-    const byKey = new Map(this.records.map((item) => [key(item.word), item]));
+  merge(items, synced) {
+    const wasRemoved = (item) => item.createdAt <= (this.removals.get(key(item.word)) || 0) ||
+      __ndw_recentRemoved(synced, item);
+    const byKey = new Map(this.records.filter((item) => !wasRemoved(item)).map((item) => [key(item.word), item]));
     for (const item of Array.isArray(items) ? items : []) {
       const word = __ndw_recentTitle(item?.word);
       const createdAt = Number(item?.createdAt ?? item?.at);
-      if (!word || !Number.isFinite(createdAt) || createdAt < cutoff || createdAt <= 0) continue;
+      if (!word || !Number.isFinite(createdAt) || createdAt <= 0 || wasRemoved({ word, createdAt })) continue;
       const wordKey = key(word);
-      if (createdAt <= (this.removals.get(wordKey) || 0)) continue;
       const existing = byKey.get(wordKey);
       if (!existing || createdAt > existing.createdAt) {
         byKey.set(wordKey, { word, createdAt });
       }
     }
-    const next = [...byKey.values()].filter((item) => item.createdAt >= cutoff)
-      .sort((a, b) => b.createdAt - a.createdAt || a.word.localeCompare(b.word)).slice(0, 100);
+    const next = [...byKey.values()]
+      .sort((a, b) => b.createdAt - a.createdAt || a.word.localeCompare(b.word)).slice(0, MAX_RECENT_CREATIONS);
     if (next.length === this.records.length && next.every((item, index) =>
       item.word === this.records[index].word && item.createdAt === this.records[index].createdAt
     )) return false;
@@ -16201,7 +16215,7 @@ var RecentCreations = class {
       this.removals.set(previousKey, this.now());
     }
     const createdAt = Math.max(item?.createdAt || 0, syncedCreatedAt);
-    if (!(createdAt > 0) || createdAt < this.now() - 7 * DAY) return;
+    if (!(createdAt > 0)) return;
     const renamed = { word: word.trim(), createdAt };
     this.records = this.records.filter((entry) => ![previousKey, nextKey].includes(key(entry.word)));
     this.records.push(renamed);
@@ -16246,7 +16260,7 @@ var RecentCreations = class {
       return title && !__ndw_recentRemoved(__ndwRecentsCache, item) ? [{ ...item, word: title }] : [];
     }) : this.sorted;
     const now2 = this.now();
-    const cutoff = now2 - ([1, 3, 7].includes(days) ? days : 1) * DAY;
+    const cutoff = days === null ? -Infinity : now2 - ([1, 3, 7].includes(days) ? days : 1) * DAY;
     const boundary = (predicate) => {
       let lo = 0, hi = sorted.length;
       while (lo < hi) {
@@ -16469,7 +16483,7 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
           if (!creationsSyncActive || !__ndwRecentTitles) return;
           const data = await __ndw_readRecents(this.app, true);
           if (!creationsSyncActive || !__ndwRecentTitles) return;
-          const changed = creations.merge(data.creations.filter((item) => !__ndw_recentRemoved(data, item)));
+          const changed = creations.merge(data.creations, data);
           const removed = JSON.stringify(data.removed);
           __ndw_storeSyncedCreations(this.app, data, creations.snapshot().filter((item) => __ndw_recentTitle(item.word)));
           if (changed) await persistCreations();
@@ -21758,7 +21772,7 @@ function __ndw_storeSyncedCreations(app, data, records) {
     const title = __ndw_norm(word);
     if (!byTitle.has(title) || at >= byTitle.get(title).at) byTitle.set(title, { word, at });
   }
-  const next = [...byTitle.values()].sort((a, b) => b.at - a.at).slice(0, 100);
+  const next = [...byTitle.values()].sort((a, b) => b.at - a.at).slice(0, MAX_RECENT_CREATIONS);
   if (next.length === data.creations.length && next.every((item, index) =>
     item.word === data.creations[index]?.word && item.at === data.creations[index]?.at
   )) return;

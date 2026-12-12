@@ -998,6 +998,13 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 .nd-ency-created-spacer {
 	position: relative;
 }
+.nd-ency-created-status {
+	flex-shrink: 0;
+	margin: 0;
+	padding: 8px 12px 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
 .nd-ency-created-spacer .nd-ency-created-item {
 	position: absolute;
 	left: 0;
