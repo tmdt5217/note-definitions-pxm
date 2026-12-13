@@ -18234,7 +18234,7 @@ ${this.payload.definition}`;
   }
 }
 
-function __ndw_citationDefinition(body, source, allowEmptySource = false) {
+function __ndw_citationDefinition(body, source) {
   const text = __ndw_stripTrailingFootnoteRefs(body)
     .split(/\r?\n/u)
     .map((line) => line.replace(/^[ \t]*[-*+][ \t]*$/u, "").trimEnd())
@@ -18242,7 +18242,7 @@ function __ndw_citationDefinition(body, source, allowEmptySource = false) {
     .trim();
   const sourceText = String(source || "").trim();
   if (!text) return "";
-  if (!sourceText && !allowEmptySource) return text;
+  if (!sourceText) return text;
   if (/\*\*来源：\*\*/u.test(text)) return text;
   const marker = "[^1]";
   let bulletCount = 0;
@@ -18594,7 +18594,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     if (this.passage) return this.formatPassageBody(this.highlight.text);
     const body = __ndw_plainDefinition(this.highlight.text.trim());
     return this.automaticCitation
-      ? __ndw_citationDefinition(body, this.source, this.blankCitationSource)
+      ? __ndw_citationDefinition(body, this.source)
       : __ndw_plainDefinition(body);
   }
 
@@ -18812,7 +18812,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       if (!bullet) return;
       const current = this.getDefinitionValue();
       const replaceDefault = !this.hasDefinitionSelections && !this.passage?.id && current === this.generatedDefinition;
-      const source = this.source || this.passageSource || "未注明来源";
+      const source = this.blankCitationSource ? "" : this.source || this.passageSource;
       this.generatedDefinition = __ndw_appendContentWithSource(replaceDefault ? "" : current, bullet, source);
       this.hasDefinitionSelections = true;
       this.manualCitations = true;
