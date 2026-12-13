@@ -20559,12 +20559,23 @@ function __ndw_mountBookSearch(view, note, readingBody, topActions) {
     }
   });
 
+  const collapseOnBlankClick = (event) => {
+    if (bar.hidden || event.defaultPrevented || event.target?.closest?.(
+      ".ndw-book-search, .ndw-highlight-row, button, a, input, textarea, select, [role='button'], [contenteditable='true']"
+    )) return;
+    const selection = host.ownerDocument.getSelection();
+    if (selection && !selection.isCollapsed && view.contentEl.contains(selection.anchorNode)) return;
+    showInput(false);
+  };
+  view.contentEl.addEventListener("click", collapseOnBlankClick);
+
   const ref = app.workspace.on("nd-book-dictionary-changed", (changedId) => {
     if (changedId === bookId && view.bookSearchActive && host.isConnected) void search();
   });
   return () => {
     request++;
     window.clearTimeout(timer);
+    view.contentEl.removeEventListener("click", collapseOnBlankClick);
     app.workspace.offref(ref);
     if (view.clearBookSearch === clearSearch) view.clearBookSearch = null;
   };
