@@ -18018,39 +18018,45 @@ function __ndw_renderDefinitionPreview(app, el, definition, sourcePath, componen
 }
 
 class __NdwConflictModal extends __ndw_obsidian.Modal {
-  constructor(plugin, existing, payload, onResolved) {
+  constructor(plugin, existing, payload, onResolved, bookId = "") {
     super(plugin.app);
     this.plugin = plugin;
     this.existing = existing;
     this.payload = payload;
     this.onResolved = onResolved;
+    this.bookId = bookId;
     this.busy = false;
+  }
+
+  get appendLabel() {
+    return "追加至已有词条";
   }
 
   onOpen() {
     this.titleEl.setText("同名词条");
     this.modalEl.addClass("ndw-modal");
-    this.contentEl.createEl("p", {
-      text: `ND 已有词条「${this.existing.word}」。请判断本次笔记里的「${this.payload.word}」是否同一个概念。`
-    });
+    const message = this.contentEl.createEl("p");
+    message.appendText(`${this.bookId ? "本书词典" : "ND"}已有词条“`);
+    message.createEl("strong", { text: this.existing.word });
+    message.appendText(`”。请判断本次笔记里的「${this.payload.word}」是否同一个概念。`);
     const existingBox = this.contentEl.createDiv({ cls: "ndw-conflict-box" });
     existingBox.createDiv({ cls: "ndw-conflict-label", text: "已有定义" });
     this.existingDefEl = existingBox.createDiv({ cls: "ndw-conflict-def" });
     if (this.existing.definition) {
-      __ndw_renderDefinitionPreview(this.app, this.existingDefEl, this.existing.definition, this.existing.file?.path || "", this);
+      __ndw_renderDefinitionPreview(this.app, this.existingDefEl, this.existing.definition, this.existing.sourcePath || this.existing.file?.path || "", this);
     } else {
-      this.existingDefEl.setText("读取中…");
+      this.existingDefEl.setText(this.bookId ? "暂无定义" : "读取中…");
     }
-    void __ndw_readExisting(this.app, this.existing).then((current) => {
+    if (!this.bookId) void __ndw_readExisting(this.app, this.existing).then((current) => {
       this.existingDefinition = current;
       __ndw_renderDefinitionPreview(this.app, this.existingDefEl, current.definition, current.file?.path || "", this);
     });
 
     const same = this.contentEl.createDiv({ cls: "ndw-conflict-actions" });
-    this.appendButton = same.createEl("button", { text: "加入已有词条：追加内容", cls: "mod-cta" });
+    this.appendButton = same.createEl("button", { text: this.appendLabel, cls: "mod-cta" });
     this.appendButton.addEventListener("click", () => void this.appendSource());
-    const different = same.createEl("button", { text: "不同概念：新建词条" });
-    different.addEventListener("click", () => this.showNewTerm());
+    this.differentButton = same.createEl("button", { text: "创建新词条" });
+    this.differentButton.addEventListener("click", () => this.showNewTerm());
 
     this.newBox = this.contentEl.createDiv({ cls: "ndw-conflict-new" });
     this.newBox.hidden = true;
@@ -18072,6 +18078,14 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
     this.createButton = this.newBox.createEl("button", { text: "创建新词条", cls: "mod-cta" });
     this.createButton.addEventListener("click", () => void this.createNewTerm());
 
+    if (!this.bookId) this.addRenameControls();
+
+    const footer = this.contentEl.createDiv({ cls: "ndw-conflict-footer" });
+    const cancel = footer.createEl("button", { text: "取消" });
+    cancel.addEventListener("click", () => this.close());
+  }
+
+  addRenameControls() {
     this.renameBox = this.contentEl.createDiv({ cls: "ndw-conflict-new ndw-rename-box" });
     this.renameBox.hidden = true;
     this.renameBox.createEl("p", {
@@ -18088,9 +18102,6 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
     this.renameButton = this.renameBox.createEl("button", { text: "改名并创建新词条", cls: "mod-cta" });
     this.renameButton.addEventListener("click", () => void this.renameAndCreate());
 
-    const footer = this.contentEl.createDiv({ cls: "ndw-conflict-footer" });
-    const cancel = footer.createEl("button", { text: "取消" });
-    cancel.addEventListener("click", () => this.close());
   }
 
   showNewTerm() {
@@ -18098,17 +18109,49 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
     this.newName?.focus();
   }
 
-  setBusy(value, label) {
+  setBusy(value, label = this.appendLabel) {
     this.busy = value;
     this.appendButton.disabled = value;
+    this.differentButton.disabled = value;
     this.createButton.disabled = value;
-    if (label) this.appendButton.setText(label);
+    this.appendButton.setText(label);
   }
 
   async appendSource() {
     if (this.busy) return;
     this.setBusy(true, "追加中…");
     try {
+      if (this.bookId) {
+        const { aliases, definition, source, quote, manualCitations } = this.payload;
+        const addition = String(definition || quote || "").trim();
+        if (!addition) throw new Error("没有可追加的内容。");
+        const updated = await __ndw_saveBookEntry(this.app, this.bookId, (current) => {
+          const mergedAliases = __ndw_aliases([...current.aliases, ...aliases].join(","))
+            .filter((alias) => __ndw_norm(alias) !== __ndw_norm(current.word));
+          const storedDefinition = current.definition || "";
+          const currentDefinition = __ndw_mergeDuplicateCitationSources(storedDefinition);
+          const incoming = splitDefinitionCitations(addition, false);
+          const previous = splitDefinitionCitations(currentDefinition, false);
+          const stripRefs = (text) => String(text || "").replace(/\s*\[\^[^\]\s]+\]/gu, "").trim();
+          const sources = definitionCitationSources(incoming.citations).map((citation) => citation.source);
+          if (source && !manualCitations) sources.push(source);
+          const previousSources = new Set(definitionCitationSources(previous.citations).map((citation) => normalize(citation.source)));
+          const incomingBody = stripRefs(incoming.body);
+          const alreadyIncluded = incomingBody && `\n${stripRefs(previous.body)}\n`.includes(`\n${incomingBody}\n`) &&
+            sources.every((citation) => previousSources.has(normalize(citation)));
+          if (alreadyIncluded && mergedAliases.length === current.aliases.length &&
+              currentDefinition === storedDefinition) return null;
+          return {
+            aliases: mergedAliases,
+            definition: alreadyIncluded ? currentDefinition :
+              __ndw_appendContentWithSource(currentDefinition, addition, source, manualCitations)
+          };
+        }, this.existing.id);
+        new __ndw_obsidian.Notice(updated ? `已追加到本书词典：${updated.word}` : "这条内容已经在该词条里，未重复追加。");
+        this.close();
+        this.onResolved(updated ? "saved" : "skipped");
+        return;
+      }
       if (!__ndw_ready()) throw new Error("ND 写入器未就绪，请重新加载 ND。");
       const current = await __ndw_readExisting(this.app, this.existing);
       if (!current.path) throw new Error("找不到原词条文件路径。");
@@ -18138,7 +18181,7 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
     } catch (error) {
       console.error("[note-definitions] append source failed", error);
       new __ndw_obsidian.Notice(`追加失败：${error?.message || String(error)}`, 8000);
-      this.setBusy(false, "加入已有词条：追加内容");
+      this.setBusy(false);
     }
   }
 
@@ -18164,7 +18207,7 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
       new __ndw_obsidian.Notice("原词条新标题不能和新词条同名。");
       return;
     }
-    this.setBusy(true, "加入已有词条：追加内容");
+    this.setBusy(true);
     this.renameButton.disabled = true;
     this.renameButton.setText("改名并创建中…");
     try {
@@ -18200,7 +18243,7 @@ ${this.payload.definition}`;
       console.error("[note-definitions] rename base + create failed", error);
       new __ndw_obsidian.Notice(`改名/新建失败：${error?.message || String(error)}`, 8000);
     } finally {
-      this.setBusy(false, "加入已有词条：追加内容");
+      this.setBusy(false);
       this.renameButton.disabled = false;
       this.renameButton.setText("改名并创建新词条");
     }
@@ -18208,7 +18251,7 @@ ${this.payload.definition}`;
 
   async createNewTerm() {
     if (this.busy) return;
-    if (__ndw_norm(this.existing.word) === __ndw_norm(this.payload.word)) {
+    if (!this.bookId && __ndw_norm(this.existing.word) === __ndw_norm(this.payload.word)) {
       this.showRenameRequired();
       return;
     }
@@ -18222,9 +18265,25 @@ ${this.payload.definition}`;
       new __ndw_obsidian.Notice("新词条名必须和原词条不同，请加学科、语境或书名。");
       return;
     }
-    this.setBusy(true, "加入已有词条：追加内容");
+    this.setBusy(true);
     this.createButton.setText("创建中…");
     try {
+      if (this.bookId) {
+        const existingTerms = new Set(__ndw_bookTerms(this.existing));
+        const aliases = this.payload.aliases.filter((alias) =>
+          __ndw_norm(alias) !== __ndw_norm(word) && !existingTerms.has(__ndw_norm(alias)));
+        const note = this.distinction.value.trim();
+        const definition = note
+          ? `> 与「${this.existing.word}」区分：${note}\n\n${this.payload.definition}`
+          : this.payload.definition;
+        await __ndw_saveBookEntry(this.app, this.bookId, {
+          word, aliases, definition, sourcePath: this.payload.sourcePath
+        });
+        new __ndw_obsidian.Notice(`已新建本书词条：${word}`);
+        this.close();
+        this.onResolved("saved");
+        return;
+      }
       if (!__ndw_ready()) throw new Error("ND 写入器未就绪，请重新加载 ND。");
       const collision = await __ndw_findExisting(word);
       if (collision) {
@@ -18244,7 +18303,7 @@ ${this.payload.definition}`;
       console.error("[note-definitions] create disambiguated term failed", error);
       new __ndw_obsidian.Notice(`新建失败：${error?.message || String(error)}`, 8000);
     } finally {
-      this.setBusy(false, "加入已有词条：追加内容");
+      this.setBusy(false);
       this.createButton.setText("创建新词条");
     }
   }
@@ -18306,8 +18365,44 @@ function __ndw_repairOrphanFootnotes(definition) {
   return text.replace(/\[\^([^\]\s]+)\](?!:)/gu, (marker, id) => defined.has(String(id).toLowerCase()) ? marker : "");
 }
 
+function __ndw_mergeDuplicateCitationSources(text) {
+  if (!text.includes("[^")) return text;
+  const { blocks } = citationStructure(text);
+  if (blocks.length < 2 || new Set(blocks.map((block) => block.id)).size !== blocks.length) return text;
+  const firstBySource = new Map();
+  const duplicateIds = new Map();
+  const removals = [];
+  for (const block of blocks) {
+    const source = normalize(text.slice(block.labelTo + 1, block.to));
+    if (!source) continue;
+    const firstId = firstBySource.get(source);
+    if (firstId) {
+      duplicateIds.set(block.id, firstId);
+      removals.push({ from: block.from, to: block.to, insert: "" });
+    } else {
+      firstBySource.set(source, text.slice(block.labelFrom + 2, block.labelTo - 1));
+    }
+  }
+  if (!removals.length) return text;
+  return mapFootnotes(applyCitationEdits(text, removals), (id) => duplicateIds.get(id.toLowerCase()) || id).trimEnd();
+}
+
+function __ndw_compactDefinitionList(body) {
+  const bullet = /^([-+*])[ \t]+\S/u;
+  return mapMarkdownProse(body, (prose, offset) => prose.replace(
+    /(\r?\n)(?:[ \t]*\r?\n)+/gu,
+    (gap, newline, index) => {
+      const from = offset + index;
+      if (!from) return gap;
+      const previous = body.slice(body.lastIndexOf("\n", from - 1) + 1, from).match(bullet);
+      const next = body.slice(from + gap.length).match(bullet);
+      return previous && previous[1] === next?.[1] ? newline : gap;
+    }
+  ));
+}
+
 function __ndw_appendContentWithSource(definition, content, source, manualCitations = false) {
-  const current = String(definition || "").trim();
+  const current = __ndw_mergeDuplicateCitationSources(String(definition || "").trim());
   const existing = splitDefinitionCitations(current, false);
   if (manualCitations && splitDefinitionCitations(content, false).citations) {
     const used = collectDefinitionFootnoteIds([current]);
@@ -18322,9 +18417,9 @@ function __ndw_appendContentWithSource(definition, content, source, manualCitati
       return mapped.get(key);
     });
     const incoming = splitDefinitionCitations(numbered, false);
-    const body = [existing.body, incoming.body].filter(Boolean).join("\n\n");
+    const body = __ndw_compactDefinitionList([existing.body, incoming.body].filter(Boolean).join("\n\n"));
     const sources = [existing.citations, incoming.citations].filter(Boolean).join("\n");
-    return `${body}\n\n${LABEL}\n${sources}`;
+    return __ndw_mergeDuplicateCitationSources(`${body}\n\n${LABEL}\n${sources}`);
   }
   const body = __ndw_stripCitation(content).trim();
   if (!body) return current;
@@ -18342,7 +18437,7 @@ function __ndw_appendContentWithSource(definition, content, source, manualCitati
     return `${line.trimEnd()} ${marker}`;
   }).join("\n");
   const block = sourceText ? (bullets ? marked : `${body} ${marker}`) : body;
-  let result = [existing.body, block].filter(Boolean).join("\n");
+  let result = __ndw_compactDefinitionList([existing.body, block].filter(Boolean).join("\n"));
   const sources = [existing.citations, sourceText && !existingSource && `[^${number}]: ${sourceText}`].filter(Boolean).join("\n");
   if (sources) result = `${result}\n\n${LABEL}\n${sources}`;
   return result.trim();
@@ -18495,10 +18590,20 @@ async function __ndw_saveBookEntry(app, id, changes, currentId) {
     const entries = await __ndw_bookEntries(app, id);
     const current = entries.find((entry) => entry.id === currentId);
     if (currentId && !current) throw new Error("该词条已被移除");
-    const entry = { ...current, ...changes, bookId: id };
+    const updates = typeof changes === "function" ? changes(current) : changes;
+    if (updates === null) return null;
+    const entry = { ...current, ...updates, bookId: id };
     const keys = new Set(__ndw_bookTerms(entry));
+    const wordKey = __ndw_norm(entry.word);
+    const sameName = entries.find((other) => other.id !== currentId && __ndw_norm(other.word) === wordKey) ||
+      entries.find((other) => other.id !== currentId && __ndw_bookTerms(other).includes(wordKey));
+    if (sameName) {
+      const error = new Error(`本书词典已有「${entry.word}」，请使用不同的名称`);
+      error.existingBookEntry = sameName;
+      throw error;
+    }
     if (entries.some((other) => other.id !== currentId && __ndw_bookTerms(other).some((key) => keys.has(key)))) {
-      throw new Error("本书已存在同名词条或同义词，请在本书词典中编辑已有词条");
+      throw new Error("同义词与本书词典中的其他词条重复，请修改同义词");
     }
     if (current?.sharedPath) {
       const shared = await __ndw_bookSharedDefinition(app, current);
@@ -18750,9 +18855,13 @@ class __NdwBookEntryModal extends __ndw_obsidian.Modal {
     word.readOnly = Boolean(entry.sharedPath);
     const aliases = field("同义词", entry.aliases.join("，"));
     this.contentEl.createEl("p", { text: "定义" });
-    this.editor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(this.app, this.contentEl, entry.definition, this.dictionary.note.file.path);
+    const definition = entry.definition || "";
+    const citationSection = findDefinitionCitationSection(definition);
+    const bodyEnd = citationSection?.start ?? definition.length;
+    const editableDefinition = __ndw_compactDefinitionList(definition.slice(0, bodyEnd)) + definition.slice(bodyEnd);
+    this.editor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(this.app, this.contentEl, editableDefinition, this.dictionary.note.file.path);
     const fallback = this.editor ? null : this.contentEl.createEl("textarea");
-    if (fallback) fallback.value = entry.definition;
+    if (fallback) fallback.value = editableDefinition;
     const footer = this.contentEl.createDiv({ cls: "ndw-actions" });
     __ndw_bookAction(footer, "取消", () => this.render());
     __ndw_bookAction(footer, "保存", async () => {
@@ -19145,10 +19254,19 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       const setting = new __ndw_obsidian.Setting(this.contentEl).setName("收录到");
       this.bookScopeRow = setting.settingEl;
       this.bookScopeRow.style.display = passage ? "none" : "";
-      setting.addDropdown((dropdown) => {
-        this.bookScope = dropdown.selectEl;
-        dropdown.addOption("book", "本书词典").addOption("global", "大词典").setValue("book");
+      const group = setting.controlEl.createDiv({
+        cls: "ndw-book-scope-options", attr: { role: "radiogroup", "aria-label": "收录到" }
       });
+      const name = `ndw-book-scope-${Math.random().toString(36).slice(2)}`;
+      for (const [value, text] of [["book", "本书词典"], ["global", "大词典"]]) {
+        const label = group.createEl("label");
+        const radio = label.createEl("input", { attr: { type: "radio", name, value } });
+        label.createSpan({ text });
+        if (value === "book") {
+          radio.checked = true;
+          this.bookScope = radio;
+        }
+      }
     }
     const definitionSetting = new __ndw_obsidian.Setting(this.contentEl)
       .setName("定义")
@@ -19537,7 +19655,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       }
       return;
     }
-    const bookOnly = this.bookId && this.bookScope?.value === "book";
+    const bookOnly = this.bookId && this.bookScope?.checked;
     if (!bookOnly && !__ndw_ready()) {
       new __ndw_obsidian.Notice("ND 写入器未就绪：请开启“百万词条模式”和“确定性分片”，并重载 ND。", 8000);
       return;
@@ -19565,22 +19683,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       }
       const existing = (await __ndw_findExisting(word)) || (await window.__ndwLookupIndexedDefinition?.(word));
       if (existing) {
-        this.saveButton.disabled = false;
-        this.saveButton.setText("加入 ND");
-        new __NdwConflictModal(this.plugin, existing, {
-          word,
-          aliases,
-          definition,
-          manualCitations: this.manualCitations,
-          quote: this.highlight.text.trim(),
-          source: this.source,
-          title: this.title,
-          author: this.author
-        }, (status) => {
-          if (status !== "saved" && status !== "skipped") return;
-          this.close();
-          window.setTimeout(() => this.onDone(status), 80);
-        }).open();
+        this.openConflict(existing, word, aliases, definition);
         return;
       }
       await window.NoteDefinition.shardedDefinitions.add({ word, aliases, definition });
@@ -19589,11 +19692,33 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       this.close();
       window.setTimeout(() => this.onDone("saved"), 80);
     } catch (error) {
+      if (bookOnly && error.existingBookEntry) {
+        this.openConflict(error.existingBookEntry, word, aliases, definition, this.bookId);
+        return;
+      }
       console.error("[note-definitions] WeRead save failed", error);
       new __ndw_obsidian.Notice(`写入 ND 失败：${error?.message || String(error)}`, 8000);
       this.saveButton.disabled = false;
       this.saveButton.setText("加入 ND");
     }
+  }
+
+  openConflict(existing, word, aliases, definition, bookId = "") {
+    this.saveButton.disabled = false;
+    this.saveButton.setText("加入 ND");
+    new __NdwConflictModal(this.plugin, existing, {
+      word, aliases, definition,
+      manualCitations: this.manualCitations,
+      quote: this.highlight.text.trim(),
+      source: this.source,
+      title: this.title,
+      author: this.author,
+      sourcePath: this.note.file?.path || ""
+    }, (status) => {
+      if (status !== "saved" && status !== "skipped") return;
+      this.close();
+      window.setTimeout(() => this.onDone(status), 80);
+    }, bookId).open();
   }
 }
 

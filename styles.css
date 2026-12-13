@@ -1706,6 +1706,15 @@ a.nd-rendered-external-note-link:hover {
 .ndw-conflict-new { border-top: 1px solid var(--background-modifier-border); padding-top: 8px; margin-top: 8px; }
 .ndw-conflict-footer { display: flex; justify-content: flex-end; margin-top: 10px; }
 
+.ndw-book-scope-options,
+.ndw-book-scope-options label {
+  display: flex;
+  align-items: center;
+}
+.ndw-book-scope-options { gap: 16px; }
+.ndw-book-scope-options label { gap: 6px; white-space: nowrap; cursor: pointer; }
+.ndw-book-scope-options input[type="radio"] { margin: 0; accent-color: var(--interactive-accent); }
+
 /* Keep smear modal actions reachable on shorter screens */
 .ndw-modal .modal-content { max-height: calc(90vh - 96px); overflow-y: auto; scrollbar-gutter: stable; }
 
