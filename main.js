@@ -18313,10 +18313,12 @@ function __ndw_appendContentWithSource(definition, content, source, manualCitati
   const body = __ndw_stripCitation(content).trim();
   if (!body) return current;
   const sourceText = String(source || "").trim();
+  const existingSource = sourceText && definitionCitationSources(existing.citations)
+    .find((entry) => normalize(entry.source) === normalize(sourceText));
   const used = new Set([...current.matchAll(/\[\^([^\]\s]+)\]/gu)].map((match) => match[1].toLowerCase()));
   let number = 1;
   while (used.has(String(number))) number += 1;
-  const marker = `[^${number}]`;
+  const marker = `[^${existingSource?.id || number}]`;
   let bullets = 0;
   const marked = body.split(/\r?\n/u).map((line) => {
     if (!/^[ \t]*[-*+][ \t]+\S/u.test(line)) return line;
@@ -18325,7 +18327,7 @@ function __ndw_appendContentWithSource(definition, content, source, manualCitati
   }).join("\n");
   const block = sourceText ? (bullets ? marked : `${body} ${marker}`) : body;
   let result = [existing.body, block].filter(Boolean).join("\n");
-  const sources = [existing.citations, sourceText && `[^${number}]: ${sourceText}`].filter(Boolean).join("\n");
+  const sources = [existing.citations, sourceText && !existingSource && `[^${number}]: ${sourceText}`].filter(Boolean).join("\n");
   if (sources) result = `${result}\n\n${LABEL}\n${sources}`;
   return result.trim();
 }
@@ -18476,11 +18478,11 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     document.addEventListener("pointercancel", this._finishDrag);
 
     this.selectionBar = this.contentEl.createDiv({ cls: "ndw-selection-actions" });
-    const asTerm = this.asTermButton = this.selectionBar.createEl("button", { text: `作为${this.termLabel}`, cls: "mod-cta" });
+    const asTerm = this.asTermButton = this.selectionBar.createEl("button", { text: `→${this.termLabel}`, cls: "mod-cta" });
     asTerm.addEventListener("click", () => this.applySelection("term"));
     const asAlias = this.asAliasButton = this.selectionBar.createEl("button");
     asAlias.addEventListener("click", () => this.applySelection("alias"));
-    const asDefinition = this.selectionBar.createEl("button", { text: "作为定义" });
+    const asDefinition = this.selectionBar.createEl("button", { text: "→定义" });
     asDefinition.addEventListener("click", () => this.applySelection("definition"));
     const clear = this.selectionBar.createEl("button", { text: "取消选择", cls: "ndw-clear-selection" });
     clear.addEventListener("click", () => this.clearSelection());
@@ -18570,10 +18572,10 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.modeButtons.forEach((button, index) => button.setAttribute("aria-pressed", String(index === Number(asPassage))));
     this.updateSecondaryField();
     this.unitsEl.setAttribute("aria-label", `涂抹选择${this.termLabel}`);
-    this.asTermButton.setText(`作为${this.termLabel}`);
+    this.asTermButton.setText(`→${this.termLabel}`);
     this.termSetting.setName(this.termLabel).setDesc(`ND 字段 ${asPassage ? "prompt" : "word"}；涂抹选中的文字会自动填入，可修改。`);
     this.termInput.placeholder = asPassage ? this.termLabel : "词条名称";
-    if (!hasEdits) {
+    if (!hasEdits && !this.hasDefinitionSelections) {
       this.generatedDefinition = this.smearDefinition();
       this.setDefinitionValue(this.generatedDefinition);
     }
@@ -18583,15 +18585,14 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.aliasSetting.setName(this.passage ? "备注" : "同义词")
       .setDesc(this.passage ? "可直接填写，也可将选中文字加入备注。" : "ND 字段 aliases；可用逗号或分号分隔，可留空。");
     this.aliasInput.placeholder = this.passage ? "输入备注（可选）" : "别名、英文名、缩写；逗号或分号分隔";
-    this.asAliasButton.setText(this.passage ? "加入备注" : "作为同义词");
-    const action = this.passage ? "也可以用“加入备注”补充说明。" : "先用“作为词条”定词，再用“作为同义词”补别名。";
+    this.asAliasButton.setText(this.passage ? "加入备注" : "→同义词");
+    const action = this.passage ? "也可以用“加入备注”补充说明。" : "先用“→词条”定词，再用“→同义词”补别名。";
     this.smearHint.setText(`拖过文字选中${this.termLabel}；也可以 Shift+点击扩展。${action}`);
   }
 
   smearDefinition() {
-    const selection = this.definitionSelection;
-    if (this.passage) return this.formatPassageBody(selection?.passage ?? this.highlight.text);
-    const body = selection ? __ndw_stripTrailingFootnoteRefs(selection.term) : __ndw_plainDefinition(this.highlight.text.trim());
+    if (this.passage) return this.formatPassageBody(this.highlight.text);
+    const body = __ndw_plainDefinition(this.highlight.text.trim());
     return this.automaticCitation
       ? __ndw_citationDefinition(body, this.source, this.blankCitationSource)
       : __ndw_plainDefinition(body);
@@ -18659,11 +18660,6 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   setDefinitionValue(value) {
     if (this.definitionEditor?.set) this.definitionEditor.set(value);
     else if (this.definitionInput) this.definitionInput.value = value;
-  }
-
-  focusDefinition() {
-    if (this.definitionEditor?.focus) this.definitionEditor.focus();
-    else this.definitionInput?.focus();
   }
 
   updateDragRange(head) {
@@ -18811,10 +18807,17 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     }
     if (role === "definition") {
       if (!this.definitionEditor && !this.definitionInput) return;
-      this.definitionSelection = { term: selected, passage: this.selectedText(this.passageUnits) };
-      this.generatedDefinition = this.smearDefinition();
+      const excerpt = this.passage ? this.selectedText(this.passageUnits) : selected;
+      const bullet = __ndw_plainDefinition(__ndw_stripCitation(excerpt).replace(/\s+/gu, " ").trim());
+      if (!bullet) return;
+      const current = this.getDefinitionValue();
+      const replaceDefault = !this.hasDefinitionSelections && !this.passage?.id && current === this.generatedDefinition;
+      const source = this.source || this.passageSource || "未注明来源";
+      this.generatedDefinition = __ndw_appendContentWithSource(replaceDefault ? "" : current, bullet, source);
+      this.hasDefinitionSelections = true;
+      this.manualCitations = true;
+      this.passageCitation = null;
       this.setDefinitionValue(this.generatedDefinition);
-      this.focusDefinition();
       this.clearSelection();
       return;
     }
@@ -18824,7 +18827,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       return;
     }
     if (!this.termInput.value.trim()) {
-      new __ndw_obsidian.Notice(`请先用“作为${this.termLabel}”或填写${this.termLabel}，再添加同义词。`);
+      new __ndw_obsidian.Notice(`请先用“→${this.termLabel}”或填写${this.termLabel}，再添加同义词。`);
       return;
     }
     const current = __ndw_aliases(this.aliasInput.value);
