@@ -2802,14 +2802,9 @@ var require_pxm_main = __commonJS({
       }
       openSharedDefinitionsAtCoords(word, definitions, coords, ownerDocument = document, openSameNamedNote) {
         this.unmount();
-        const mdView = this.app.workspace.getActiveViewOfType(import_obsidian42.MarkdownView);
-        if (!mdView) {
-          logError2("Could not mount shared-definition popover: No active markdown view found");
-          return;
-        }
         this.mountedPopover = this.createSharedDefinitionsElement(word, definitions, ownerDocument.body);
         appendSameNameNoteLink(this.mountedPopover, openSameNamedNote, () => this.unmount());
-        this.positionAndSizePopover(mdView, coords, ownerDocument);
+        this.positionAndSizePopover(coords, ownerDocument);
         this.registerClosePopoverListeners();
       }
       cleanUp() {
@@ -3006,16 +3001,11 @@ var require_pxm_main = __commonJS({
         };
       }
       mountAtCoordinates(def, coords, ownerDocument = document, openSameNamedNote) {
-        const mdView = this.app.workspace.getActiveViewOfType(import_obsidian42.MarkdownView);
-        if (!mdView) {
-          logError2("Could not mount popover: No active markdown view found");
-          return;
-        }
         this.mountedPopover = this.createElement(def, ownerDocument.body, openSameNamedNote);
-        this.positionAndSizePopover(mdView, coords, ownerDocument);
+        this.positionAndSizePopover(coords, ownerDocument);
       }
       // Position and display popover
-      positionAndSizePopover(mdView, coords, ownerDocument = document) {
+      positionAndSizePopover(coords, ownerDocument = document) {
         if (!this.mountedPopover) {
           return;
         }
@@ -3511,6 +3501,7 @@ var require_pxm_main = __commonJS({
     }
     var rebuildHTML = (parent, isPopupCtx) => {
       var _a;
+      if (parent.classList?.contains("ndw-manual-link")) return;
       if (parent.nodeName === "A" && ((_a = parent.classList) == null ? void 0 : _a.contains("internal-link"))) {
         return;
       }
@@ -7595,6 +7586,7 @@ ${issues.join("\n")}`);
             (0, import_obsidian112.normalizePath)(def.file.path),
             this._dummyComponent
           );
+          __ndw_renderNdMarkers(contentEl);
           rebuildHTML(contentEl, true);
           decorateRelatedTermNoteLinks(contentEl, def.file.path);
         } catch (err) {
@@ -10055,38 +10047,50 @@ function randomNamespace() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 function prepareDefinitionCitationsForRender(text) {
+  text = normalizeShortcutCitationHeading(text);
   return mapMarkdownProse(text, (prose) => prose.replace(/(^|\n)([ \t]*)\*\*脚注／引文：\*\*(?=[ \t]*(?:\r?\n|$))/gu, `$1$2${LABEL}`).replace(
     /(^|\n)([ \t]*\*\*(?:脚注／引文|来源)：\*\*[ \t]*)(\r?\n)(?= {0,3}\[\^[^\]\s\[]+\]:)/gu,
     (_match, lead, heading, newline) => `${lead}${heading.replace(LEGACY_LABEL, LABEL)}${newline}${newline}`
   ));
 }
-function splitDefinitionCitations(definition, decodeNamespace = true) {
-  let marker = -1;
-  let markerEnd = -1;
+function findDefinitionCitationSection(definition) {
+  let section = null;
   mapMarkdownProse(definition, (prose, base) => {
     let offset = base;
     for (const line of prose.split(/(?<=\n)/u)) {
-      const referenceHeading = /^\s*#*\s*参考文献[：:]?\s*$/u.test(line) &&
-        /^\s*\[\^[^\]\s]+\]:/u.test(definition.slice(offset + line.length));
-      if (([LABEL, LEGACY_LABEL].includes(line.trim()) || referenceHeading) &&
-        (offset === 0 || /\r?\n\r?\n$/u.test(definition.slice(0, offset)))) {
-        marker = offset;
-        markerEnd = offset + line.length;
+      const end = offset + line.length;
+      const shortcutHeading = /^ {0,3}(?:#{1,6}[ \t]*)?(?:参考文献|引文)[：:]?$/u.test(line.trimEnd()) &&
+        /^(?:[ \t]*\r?\n)* {0,3}\[\^[^\]\s\[]+\]:/u.test(definition.slice(end));
+      if (([LABEL, LEGACY_LABEL].includes(line.trim()) || shortcutHeading) &&
+        (offset === 0 || /\r?\n\r?\n$/u.test(definition.slice(Math.max(0, offset - 4), offset)))) {
+        section = { start: offset, end, shortcutHeading };
       }
-      offset += line.length;
+      offset = end;
     }
     return prose;
   });
+  return section;
+}
+function normalizeShortcutCitationHeading(definition) {
+  if (!definition.includes("[^") || !/参考文献|引文/u.test(definition)) return definition;
+  const section = findDefinitionCitationSection(definition);
+  if (!section?.shortcutHeading) return definition;
+  const newline = definition[section.end - 2] === "\r" ? "\r\n" : "\n";
+  const sources = definition.slice(section.end).replace(/^(?:[ \t]*\r?\n)+/u, "");
+  return definition.slice(0, section.start) + LABEL + newline + sources;
+}
+function splitDefinitionCitations(definition, decodeNamespace = true) {
+  const section = findDefinitionCitationSection(definition);
   const namespace = existingNamespace(definition);
   const editable = (text) => namespace && decodeNamespace ? mapFootnotes(text, (id) => {
     const scoped = id.match(SCOPED_ID);
     return (scoped == null ? void 0 : scoped[1]) === namespace ? scoped[2] : id;
   }) : text;
-  if (marker < 0)
+  if (!section)
     return namespace ? { body: editable(definition), citations: "", namespace } : { body: definition, citations: "" };
   return {
-    body: editable(definition.slice(0, marker).trimEnd()),
-    citations: editable(definition.slice(markerEnd).trim()),
+    body: editable(definition.slice(0, section.start).trimEnd()),
+    citations: editable(definition.slice(section.end).trim()),
     namespace
   };
 }
@@ -18394,7 +18398,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.anchor = null;
     this.head = null;
     this.selected = new Set();
-    this.dragging = false;
+    this.dragPointerId = null;
+    this.dragBaseSelection = null;
     this.termDirty = false;
     this.autoScrollFrame = 0;
     this.autoScrollDir = 0;
@@ -18402,9 +18407,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.lastPointerX = 0;
     this.lastPointerY = 0;
     this.definitionEditor = null;
-    this._pointerUp = () => {
-      this.dragging = false;
-      this.stopAutoScroll();
+    this._finishDrag = (event) => {
+      if (event.pointerId === this.dragPointerId) this.endDrag();
     };
   }
 
@@ -18444,38 +18448,32 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       });
       this.unitEls.push(unit);
       unit.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || this.dragPointerId !== null) return;
         event.preventDefault();
-        if (event.shiftKey && this.anchor !== null) {
-          this.head = index;
-          this.addDragRange();
-          this.dragging = true;
-        } else if (this.selected.has(index)) {
-          this.selected.delete(index);
+        if (!event.shiftKey || this.anchor === null) {
           this.anchor = index;
-          this.head = index;
-          this.dragging = false;
-        } else {
-          this.selected.add(index);
-          this.anchor = index;
-          this.head = index;
-          this.dragging = true;
+          if (this.selected.delete(index)) {
+            this.updateSelection();
+            return;
+          }
         }
-        try { unit.setPointerCapture(event.pointerId); } catch {}
+        this.dragPointerId = event.pointerId;
+        this.dragBaseSelection = new Set(this.selected);
+        this.head = null;
         this.lastPointerX = event.clientX;
         this.lastPointerY = event.clientY;
-        this.updateSelection();
+        this.updateDragRange(index);
+        try { unit.setPointerCapture(event.pointerId); } catch {}
       });
-      unit.addEventListener("pointerenter", () => {
-        if (!this.dragging) return;
-        this.head = index;
-        this.addDragRange();
-        this.updateSelection();
+      unit.addEventListener("pointerenter", (event) => {
+        if (event.pointerId === this.dragPointerId) this.updateDragRange(index);
       });
+      unit.addEventListener("lostpointercapture", this._finishDrag);
     }
     this._pointerMove = (event) => this.handleDragPointer(event);
     document.addEventListener("pointermove", this._pointerMove, { passive: true });
-    document.addEventListener("pointerup", this._pointerUp);
+    document.addEventListener("pointerup", this._finishDrag);
+    document.addEventListener("pointercancel", this._finishDrag);
 
     this.selectionBar = this.contentEl.createDiv({ cls: "ndw-selection-actions" });
     const asTerm = this.asTermButton = this.selectionBar.createEl("button", { text: `作为${this.termLabel}`, cls: "mod-cta" });
@@ -18639,7 +18637,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
         setCursor: (offset) => {
           if (!change || !this.contentEl.isConnected) return;
           const projected = toReferences(before);
-          const result = projected.slice(0, change.from) + change.insert + projected.slice(change.to);
+          const result = normalizeShortcutCitationHeading(projected.slice(0, change.from) + change.insert + projected.slice(change.to));
           const edit = minimalChange(before, result);
           editor.replace(edit.from, edit.to, edit.insert, offset);
           this.manualCitations = true;
@@ -18668,11 +18666,20 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     else this.definitionInput?.focus();
   }
 
-  addDragRange() {
-    if (this.anchor === null || this.head === null) return;
-    const from = Math.min(this.anchor, this.head);
-    const to = Math.max(this.anchor, this.head);
+  updateDragRange(head) {
+    if (!this.dragBaseSelection || head < 0 || head === this.head) return;
+    this.head = head;
+    this.selected = new Set(this.dragBaseSelection);
+    const from = Math.min(this.anchor, head);
+    const to = Math.max(this.anchor, head);
     for (let index = from; index <= to; index += 1) this.selected.add(index);
+    this.updateSelection();
+  }
+
+  endDrag() {
+    this.dragPointerId = null;
+    this.dragBaseSelection = null;
+    this.stopAutoScroll();
   }
 
   selectedText(units = this.units) {
@@ -18728,7 +18735,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     if (this.autoScrollFrame) return;
     const step = () => {
       this.autoScrollFrame = 0;
-      if (!this.dragging || !this.autoScrollDir) return;
+      if (this.dragPointerId === null || !this.autoScrollDir) return;
       const scroller = this.scrollContainer();
       const before = scroller.scrollTop;
       scroller.scrollTop = before + this.autoScrollDir * this.autoScrollSpeed;
@@ -18736,12 +18743,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
         this.stopAutoScroll();
         return;
       }
-      const index = this.unitIndexAtPoint(this.lastPointerX, this.lastPointerY);
-      if (index >= 0) {
-        this.head = index;
-        this.addDragRange();
-        this.updateSelection();
-      }
+      this.updateDragRange(this.unitIndexAtPoint(this.lastPointerX, this.lastPointerY));
       this.autoScrollFrame = window.requestAnimationFrame(step);
     };
     this.autoScrollFrame = window.requestAnimationFrame(step);
@@ -18778,15 +18780,10 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   }
 
   handleDragPointer(event) {
-    if (!this.dragging) return;
+    if (event.pointerId !== this.dragPointerId) return;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
-    const index = this.unitIndexAtPoint(event.clientX, event.clientY);
-    if (index >= 0) {
-      this.head = index;
-      this.addDragRange();
-      this.updateSelection();
-    }
+    this.updateDragRange(this.unitIndexAtPoint(event.clientX, event.clientY));
     this.updateAutoScroll(event.clientX, event.clientY);
   }
 
@@ -18845,9 +18842,9 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   }
 
   clearSelection() {
+    this.endDrag();
     this.anchor = null;
     this.head = null;
-    this.dragging = false;
     this.selected.clear();
     for (const unit of this.unitEls) unit.classList.remove("is-selected");
     this.selectedEl.setText("未选择");
@@ -18857,8 +18854,9 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   onClose() {
     try { this.definitionEditor?.destroy?.(); } catch {}
     this.definitionEditor = null;
-    this.stopAutoScroll();
-    document.removeEventListener("pointerup", this._pointerUp);
+    this.endDrag();
+    document.removeEventListener("pointerup", this._finishDrag);
+    document.removeEventListener("pointercancel", this._finishDrag);
     document.removeEventListener("pointermove", this._pointerMove);
   }
 
@@ -20268,9 +20266,11 @@ function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component 
   staging.style.cssText = "position:absolute;left:-9999px;top:0;width:100%;pointer-events:none;";
   target.appendChild(staging);
   try {
-    Promise.resolve(renderer.render(app, markdown, staging, sourcePath, component))
+    const renderedMarkdown = markdown.includes("[^") ? prepareDefinitionCitationsForRender(markdown) : markdown;
+    Promise.resolve(renderer.render(app, renderedMarkdown, staging, sourcePath, component))
       .then(() => {
         if (!target.isConnected) return;
+        __ndw_renderNdMarkers(staging);
         moveDefinitionSourceDivider(staging);
         bindDefinitionNoteLinks(app, staging, sourcePath);
         target.empty();
@@ -25266,7 +25266,8 @@ function __ndw_dictionaryMarker(word) {
 }
 
 function __ndw_renderNdMarkers(root) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent || parent.closest("pre, code, a, .ndw-manual-link")) return NodeFilter.FILTER_REJECT;
@@ -25282,10 +25283,17 @@ function __ndw_renderNdMarkers(root) {
     let last = 0;
     let fragment = null;
     while ((match = re.exec(text))) {
-      if (!fragment) fragment = document.createDocumentFragment();
-      if (match.index > last) fragment.appendChild(document.createTextNode(text.slice(last, match.index)));
-      const span = document.createElement("span");
+      if (!fragment) fragment = doc.createDocumentFragment();
+      if (match.index > last) fragment.appendChild(doc.createTextNode(text.slice(last, match.index)));
+      const span = doc.createElement("span");
       span.className = "ndw-manual-link";
+      span.setAttribute("role", "link");
+      span.tabIndex = 0;
+      span.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || event.repeat) return;
+        event.preventDefault();
+        span.click();
+      });
       if (node.parentElement?.closest("strong, b")) span.classList.add("ndw-manual-bold");
       span.dataset.ndwWord = match[1];
       span.textContent = match[1];
@@ -25293,7 +25301,7 @@ function __ndw_renderNdMarkers(root) {
       last = match.index + match[0].length;
     }
     if (fragment) {
-      if (last < text.length) fragment.appendChild(document.createTextNode(text.slice(last)));
+      if (last < text.length) fragment.appendChild(doc.createTextNode(text.slice(last)));
       node.replaceWith(fragment);
     }
   }
@@ -26998,7 +27006,7 @@ async function __ndw_openDictionaryProtocol(app, params) {
     }, true);
     this.registerDomEvent(document, "click", (event) => {
       const target = event.target;
-      if (!(target instanceof Element) || target.closest("a[data-nd-note-link]")) return;
+      if (!(target instanceof Element) || target.closest("a[data-nd-note-link], .ndw-manual-link")) return;
       const auto = target.closest(".def-decoration, .def-link-decoration");
       if (!auto) return;
       event.preventDefault();
