@@ -6951,7 +6951,6 @@ ${issues.join("\n")}`);
             }
           }
           if (!text) {
-            smearBtn.hidden = true;
             new import_obsidian112.Notice("剪贴板为空或无法读取。");
             return;
           }
@@ -6994,7 +6993,6 @@ ${issues.join("\n")}`);
         };
         input.addEventListener("focus", () => {
           input.placeholder = "";
-          if (!input.value.trim()) void syncSmearVisibility();
         });
         input.addEventListener("blur", () => {
           if (!input.value.trim())
@@ -7027,7 +7025,6 @@ ${issues.join("\n")}`);
             this._renderRecentDefs(resultsWrap);
             addBtn.classList.add("nd-ency-add-hidden");
             syncSurfaceActions();
-            void syncSmearVisibility();
           } else if (this._currentDef) {
             this._mode = "definition";
             this._buildDefinitionUI(this._currentDef);
@@ -7045,33 +7042,7 @@ ${issues.join("\n")}`);
           closeBtn.hidden = !hasText;
         };
         this._syncSearchSurfaceActions = syncSurfaceActions;
-        const syncSmearVisibility = async () => {
-          if (input.value.trim()) {
-            smearBtn.hidden = true;
-            return;
-          }
-          let clipboardText = "";
-          let readOk = false;
-          try {
-            clipboardText = String(await navigator.clipboard.readText() || "");
-            readOk = true;
-          } catch {
-            try {
-              const electron = typeof require === "function" ? require("electron") : null;
-              clipboardText = String(electron?.clipboard?.readText?.() || "");
-              readOk = true;
-            } catch {
-              readOk = false;
-            }
-          }
-          if (input.value.trim()) {
-            smearBtn.hidden = true;
-            return;
-          }
-          if (readOk) smearBtn.hidden = !clipboardText.trim();
-        };
         syncSurfaceActions();
-        void syncSmearVisibility();
         const resultsWrap = this.contentEl.createDiv({ cls: "nd-ency-results-wrap" });
         __ndw_mountEncyclopediaDock(this.contentEl, this.app);
         input.addEventListener("input", () => {
@@ -7083,7 +7054,6 @@ ${issues.join("\n")}`);
           this._searchQuery = q;
           if (!q) {
             this._renderRecentDefs(resultsWrap);
-            void syncSmearVisibility();
             return;
           }
           debounceTimer = setTimeout(async () => {
