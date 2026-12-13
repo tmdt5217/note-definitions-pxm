@@ -2844,6 +2844,11 @@ var require_pxm_main = __commonJS({
         });
         const isNoteEntry = def.__ndwNoteEntry === true;
         new import_obsidian42.ButtonComponent(el).setIcon(isNoteEntry ? "arrow-left-from-line" : "pencil").setTooltip(isNoteEntry ? "Go to definition" : "\u7F16\u8F91\u8BCD\u6761").setClass("popover-go-to-def-button").onClick(() => {
+          if (def.__ndwBookEdit) {
+            this.unmount();
+            def.__ndwBookEdit();
+            return;
+          }
           if (isNoteEntry) {
             this.app.workspace.openLinkText(def.linkText, "");
             return;
@@ -6901,6 +6906,11 @@ ${issues.join("\n")}`);
         this.contentEl.addClass("nd-ency-container");
         const inputWrap = this.contentEl.createDiv({ cls: "nd-ency-search-wrap" });
         const surface = inputWrap.createDiv({ cls: "nd-ency-search-surface" });
+        const clipboardBtn = surface.createEl("button", {
+          cls: "nd-ency-nav-btn nd-ency-clipboard-btn",
+          attr: { type: "button", title: "从剪贴板搜索百科全书", "aria-label": "从剪贴板搜索百科全书" }
+        });
+        import_obsidian112.setIcon(clipboardBtn, "clipboard");
         const addBtn = surface.createEl("button", {
           cls: "nd-ency-nav-btn nd-ency-add-btn nd-ency-add-hidden",
           attr: { "aria-label": "\u6DFB\u52A0\u8BCD\u6761" }
@@ -7030,6 +7040,7 @@ ${issues.join("\n")}`);
         surface.insertBefore(smearBtn, closeBtn);
         const syncSurfaceActions = () => {
           const hasText = Boolean(input.value.trim());
+          clipboardBtn.hidden = hasText;
           smearBtn.hidden = hasText;
           closeBtn.hidden = !hasText;
         };
@@ -7067,11 +7078,11 @@ ${issues.join("\n")}`);
           clearTimeout(debounceTimer);
           const generation = ++searchGeneration;
           const q = input.value.trim();
+          addBtn.classList.add("nd-ency-add-hidden");
           syncSurfaceActions();
           this._searchQuery = q;
           if (!q) {
             this._renderRecentDefs(resultsWrap);
-            addBtn.classList.add("nd-ency-add-hidden");
             void syncSmearVisibility();
             return;
           }
@@ -7087,6 +7098,25 @@ ${issues.join("\n")}`);
             }
             this._renderSearchResults(q, candidates);
           }, 80);
+        });
+        clipboardBtn.addEventListener("click", async () => {
+          const generation = searchGeneration;
+          const previous = input.value;
+          clipboardBtn.disabled = true;
+          try {
+            const query = String(await __ndw_readClipboardText() || "").replace(/\s+/gu, " ").trim();
+            if (searchDisposed || generation !== searchGeneration || input.value !== previous) return;
+            if (!query) {
+              new import_obsidian112.Notice("剪贴板里没有可搜索的文字。");
+              return;
+            }
+            input.value = query;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          } catch {
+            if (!searchDisposed) new import_obsidian112.Notice("无法读取剪贴板，可以粘贴到搜索框后搜索。");
+          } finally {
+            clipboardBtn.disabled = false;
+          }
         });
         this._renderRecentDefs(resultsWrap);
         if (this._recentDefs.length > 0 && this._getRecentDefs(1).length === 0) {
@@ -12790,6 +12820,11 @@ var ShardedDefinitionWriter = class {
     );
     if (sourceIndex < 0)
       throw new ShardWriteConflictError(source.path);
+    const marker = sourceShard.definitions[sourceIndex].definition.match(/<!-- nd-book-entry:[a-f0-9]{32} -->/u)?.[0];
+    if (marker) {
+      if (sourceShard.definitions[sourceIndex].word !== candidate.word) throw new Error("请先在本书词典取消共享，再修改词条名称");
+      candidate.definition = candidate.definition.replace(/<!-- nd-book-entry:[a-f0-9]{32} -->/gu, "").trim() + "\n\n" + marker;
+    }
     const candidateKeys = definitionKeys(candidate).map(
       (entry) => normalizeDefinitionKey(entry.display)
     );
@@ -12895,6 +12930,8 @@ var ShardedDefinitionWriter = class {
       if (!replacement)
         return stored;
       found.add(key2);
+      const marker = stored.definition.match(/<!-- nd-book-entry:[a-f0-9]{32} -->/u)?.[0];
+      if (marker) replacement.definition = replacement.definition.replace(/<!-- nd-book-entry:[a-f0-9]{32} -->/gu, "").trim() + "\n\n" + marker;
       return replacement;
     });
     for (const [key2, candidate] of updatesByKey) {
@@ -12930,6 +12967,14 @@ var ShardedDefinitionWriter = class {
     );
     if (sourceIndex < 0)
       throw new ShardWriteConflictError(source.path);
+    const stored = sourceShard.definitions[sourceIndex];
+    const marker = stored.definition.match(/<!-- nd-book-entry:[a-f0-9]{32} -->/u)?.[0];
+    if (marker && marker !== source.bookMarker) throw new Error("请在本书词典取消共享");
+    if (source.bookMarker && (source.bookMarker !== marker ||
+      stored.definition.replace(marker, "").trim() !== source.bookDefinition ||
+      JSON.stringify(stored.aliases) !== JSON.stringify(source.bookAliases))) {
+      throw new Error("大词典中的词条刚被修改，请重试取消共享");
+    }
     const definitions = sourceShard.definitions.filter(
       (_item, index) => index !== sourceIndex
     );
@@ -17257,7 +17302,7 @@ function __ndw_parseHighlights(content) {
   const out = [];
   const seen = new Set();
   let chapter = "";
-  for (const line of content.split(/\r?\n/u)) {
+  for (const [lineNumber, line] of content.split(/\r?\n/u).entries()) {
     const heading = /^##\s+(.+?)\s*$/u.exec(line);
     if (heading) {
       chapter = heading[1].trim();
@@ -17277,6 +17322,7 @@ function __ndw_parseHighlights(content) {
     out.push({
       text: match[1].trim(),
       chapter,
+      line: lineNumber,
       url: `weread://bestbookmark?${match[2]}`,
       bookId: params.get("bookId") || "",
       chapterUid: params.get("chapterUid") || "",
@@ -18373,6 +18419,622 @@ function __ndw_appendCitation(definition, quote, source) {
   return `${before}${quoteBlock}\n\n**来源：**\n${sourceRow || `[^${id}]: ${sourceText}`}`;
 }
 
+const __NDW_BOOK_DICTIONARIES = `${__NDW_STATE_ROOT}/本书词典`;
+const __ndwBookDictionaryCache = new Map();
+let __ndwBookDictionaryWrite = Promise.resolve();
+
+function __ndw_bookId(frontmatter, highlight) {
+  const id = frontmatter?.ndBookId ?? frontmatter?.bookId ?? highlight?.bookId;
+  return typeof id === "string" || typeof id === "number" ? String(id).trim() : "";
+}
+
+function __ndw_bookNote(app, path) {
+  const file = app.vault.getAbstractFileByPath(path);
+  if (!(file instanceof __ndw_obsidian.TFile)) return null;
+  const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
+  return __ndw_bookId(frontmatter) ? { file, frontmatter } : null;
+}
+
+function __ndw_bookFolder(id) {
+  const key = Array.from(id, (character) => character.codePointAt(0).toString(16)).join("-");
+  return `${__NDW_BOOK_DICTIONARIES}/${key}`;
+}
+
+function __ndw_bookEntryPath(id, entry) {
+  return `${__ndw_bookFolder(id)}/${entry.id}.json`;
+}
+
+function __ndw_bookChanged(app, id) {
+  __ndwBookDictionaryCache.delete(id);
+  app.workspace.trigger("nd-book-dictionary-changed", id);
+}
+
+function __ndw_bookEntries(app, id) {
+  if (!id) return Promise.resolve([]);
+  const cached = __ndwBookDictionaryCache.get(id);
+  if (cached) return cached;
+  const pending = (async () => {
+    const folder = __ndw_bookFolder(id);
+    if (!(await app.vault.adapter.exists(folder))) return [];
+    const { files } = await app.vault.adapter.list(folder);
+    const entries = await Promise.all(files.filter((path) => /\/[a-f0-9]{32}\.json$/u.test(path)).map(async (path) => {
+      const entry = JSON.parse(await app.vault.adapter.read(path));
+      if (entry.bookId !== id || typeof entry.word !== "string" || !Array.isArray(entry.aliases) ||
+        path !== __ndw_bookEntryPath(id, entry)) throw new Error("本书词典数据格式有误");
+      return __ndw_resolveBookEntry(app, entry);
+    }));
+    return entries.sort((left, right) => left.word.localeCompare(right.word, "zh"));
+  })();
+  __ndwBookDictionaryCache.set(id, pending);
+  void pending.catch(() => {
+    if (__ndwBookDictionaryCache.get(id) === pending) __ndwBookDictionaryCache.delete(id);
+  });
+  return pending;
+}
+
+function __ndw_bookMutate(operation) {
+  const pending = __ndwBookDictionaryWrite.then(operation);
+  __ndwBookDictionaryWrite = pending.catch(() => {});
+  return pending;
+}
+
+async function __ndw_writeBookEntry(app, entry) {
+  const folder = __ndw_bookFolder(entry.bookId);
+  const adapter = app.vault.adapter;
+  await __ndw_ensureStateFolder(adapter, __NDW_BOOK_DICTIONARIES);
+  if (!(await adapter.exists(folder))) await app.vault.createFolder(folder);
+  const path = __ndw_bookEntryPath(entry.bookId, entry);
+  const file = app.vault.getAbstractFileByPath(path);
+  const content = JSON.stringify(entry, null, 2) + "\n";
+  if (file instanceof __ndw_obsidian.TFile) await app.vault.modify(file, content);
+  else await app.vault.create(path, content);
+  __ndw_bookChanged(app, entry.bookId);
+}
+
+function __ndw_bookTerms(entry) {
+  return [entry.word, ...entry.aliases].map(__ndw_norm).filter(Boolean);
+}
+
+function __ndw_bookMarker(entry) {
+  return `<!-- nd-book-entry:${entry.id} -->`;
+}
+
+async function __ndw_bookSharedDefinition(app, entry) {
+  if (!entry.sharedPath) return null;
+  const adapter = app.vault.adapter;
+  if (!(await adapter.exists(entry.sharedPath))) return null;
+  const content = await adapter.read(entry.sharedPath);
+  const marker = __ndw_bookMarker(entry);
+  const file = app.vault.getAbstractFileByPath(entry.sharedPath);
+  const rows = file
+    ? new ConsolidatedDefParser(app, file).directParseFile(shardBody(content))
+    : __ndw_parseShardTerms(content);
+  const row = rows.find((item) => item.definition.includes(marker));
+  if (!row) return null;
+  return { ...row, definition: row.definition.replace(marker, "").trim(), path: entry.sharedPath };
+}
+
+async function __ndw_resolveBookEntry(app, entry) {
+  const shared = await __ndw_bookSharedDefinition(app, entry);
+  return shared ? { ...entry, word: shared.word, aliases: shared.aliases, definition: shared.definition } : entry;
+}
+
+async function __ndw_saveBookEntry(app, id, changes, currentId) {
+  return __ndw_bookMutate(async () => {
+    __ndwBookDictionaryCache.delete(id);
+    const entries = await __ndw_bookEntries(app, id);
+    const current = entries.find((entry) => entry.id === currentId);
+    if (currentId && !current) throw new Error("该词条已被移除");
+    const entry = { ...current, ...changes, bookId: id };
+    const keys = new Set(__ndw_bookTerms(entry));
+    if (entries.some((other) => other.id !== currentId && __ndw_bookTerms(other).some((key) => keys.has(key)))) {
+      throw new Error("本书已存在同名词条或同义词，请在本书词典中编辑已有词条");
+    }
+    if (current?.sharedPath) {
+      const shared = await __ndw_bookSharedDefinition(app, current);
+      if (!shared) throw new Error("大词典中的原词条已移动或删除，请先取消共享");
+      // The shared word is also the lookup key in existing ND links.
+      if (entry.word !== shared.word) throw new Error("请先取消共享，再修改词条名称");
+      await window.NoteDefinition.shardedDefinitions.update(
+        { path: shared.path, word: shared.word },
+        { word: entry.word, aliases: entry.aliases, definition: `${entry.definition}\n\n${__ndw_bookMarker(entry)}` }
+      );
+    }
+    if (!current) {
+      entry.id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      entry.createdAt = Date.now();
+      entry.score = 0;
+    }
+    await __ndw_writeBookEntry(app, entry);
+    return entry;
+  });
+}
+
+async function __ndw_shareBookEntry(app, id, entryId, sharing) {
+  return __ndw_bookMutate(async () => {
+    __ndwBookDictionaryCache.delete(id);
+    const entry = (await __ndw_bookEntries(app, id)).find((item) => item.id === entryId);
+    if (!entry) throw new Error("该词条已被移除");
+    if (!__ndw_ready()) throw new Error("ND 大词典写入器尚未就绪");
+    const writer = window.NoteDefinition.shardedDefinitions;
+    if (sharing) {
+      if (entry.sharedPath) return entry;
+      const existing = (await __ndw_findExisting(entry.word)) || (await window.__ndwLookupIndexedDefinition?.(entry.word));
+      const existingPath = existing?.file?.path || existing?.filePath;
+      if (existing && !existingPath) throw new Error("大词典已有同名词条，请修改本书词条名后再共享");
+      if (existingPath) {
+        const owned = await __ndw_bookSharedDefinition(app, { ...entry, sharedPath: existingPath });
+        if (!owned) throw new Error("大词典已有同名词条，请修改本书词条名后再共享");
+        entry.sharedPath = existingPath;
+      } else {
+        try {
+          const result = await writer.add({
+            word: entry.word, aliases: entry.aliases,
+            definition: `${entry.definition}\n\n${__ndw_bookMarker(entry)}`
+          });
+          entry.sharedPath = result.path;
+        } catch (error) {
+          const route = routeDefinitionToShard(window.NoteDefinition.settings.defFolder, entry.word);
+          const paths = await __ndw_listStateFiles(app.vault.adapter, [route.relativeDirectory]);
+          for (const path of paths.filter((value) => value.endsWith(".md"))) {
+            if (await __ndw_bookSharedDefinition(app, { ...entry, sharedPath: path })) {
+              entry.sharedPath = path;
+              break;
+            }
+          }
+          if (!entry.sharedPath) throw error;
+        }
+        await __ndw_recordCreation(entry.word);
+      }
+      await __ndw_writeBookEntry(app, entry);
+      return entry;
+    }
+    const shared = await __ndw_bookSharedDefinition(app, entry);
+    if (shared) {
+      // Keep the latest definition on disk before removing the global record.
+      Object.assign(entry, { word: shared.word, aliases: shared.aliases, definition: shared.definition });
+      await __ndw_writeBookEntry(app, entry);
+      await writer.delete({
+        path: shared.path, word: shared.word, bookMarker: __ndw_bookMarker(entry),
+        bookDefinition: shared.definition, bookAliases: shared.aliases
+      });
+    }
+    delete entry.sharedPath;
+    await __ndw_writeBookEntry(app, entry);
+    return entry;
+  });
+}
+
+function __ndw_bookNotice(error) {
+  new __ndw_obsidian.Notice(error?.message || String(error), 6000);
+}
+
+function __ndw_bookAction(parent, label, callback) {
+  const button = parent.createEl("button", { text: label, attr: { type: "button" } });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { await callback(); }
+    catch (error) { __ndw_bookNotice(error); }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+
+class __NdwBookDictionaryModal extends __ndw_obsidian.Modal {
+  constructor(app, note, initialQuery = "") {
+    super(app);
+    this.note = note;
+    this.id = __ndw_bookId(note.frontmatter);
+    this.initialQuery = initialQuery;
+    this.ownerLeaf = app.workspace.activeLeaf;
+  }
+
+  onOpen() {
+    if (!this.id) { this.close(); return; }
+    this.titleEl.setText("本书词典");
+    this.modalEl.addClass("ndw-term-detail-modal");
+    this.pane = __ndw_confineModalToPane(this, this.ownerLeaf, { width: 680, centerOnMobile: true });
+    this.contentEl.createEl("p", { text: String(this.note.frontmatter.title || this.note.file.basename) });
+    const controls = this.contentEl.createDiv({ cls: "ndw-book-dictionary-controls" });
+    const searchBox = controls.createDiv({ cls: "ndw-book-dictionary-search" });
+    this.search = searchBox.createEl("input", { attr: { type: "search", placeholder: "搜索本书词条、同义词或笔记内容", "aria-label": "搜索本书词典和笔记" } });
+    const clipboard = __ndw_bookAction(searchBox, "", async () => {
+      const revision = this.inputRevision;
+      const text = String(await __ndw_readClipboardText() || "").trim();
+      if (!this.search.isConnected || revision !== this.inputRevision) return;
+      if (!text) {
+        new __ndw_obsidian.Notice("剪贴板里没有可搜索的文字。");
+        return;
+      }
+      window.clearTimeout(this.searchTimer);
+      this.search.value = text.replace(/\s+/gu, " ");
+      this.fromClipboard = true;
+      this.refresh();
+    });
+    clipboard.setAttrs({ title: "搜索剪贴板文字", "aria-label": "搜索剪贴板文字" });
+    __ndw_obsidian.setIcon(clipboard, "clipboard");
+    this.search.value = this.initialQuery;
+    __ndw_bookAction(controls, "复习", async () => {
+      const entries = await this.matchingEntries();
+      if (!entries.length) throw new Error("没有可复习的本书词条");
+      new __NdwBookReviewModal(this, entries).open();
+    });
+    this.results = this.contentEl.createDiv({ cls: "ndw-book-dictionary-results" });
+    this.inputRevision = 0;
+    const scheduleSearch = (event) => {
+      this.inputRevision++;
+      this.token = null;
+      this.fromClipboard = false;
+      window.clearTimeout(this.searchTimer);
+      if (!event.isComposing) this.searchTimer = window.setTimeout(() => this.refresh(), 120);
+    };
+    this.search.addEventListener("input", scheduleSearch);
+    this.search.addEventListener("compositionend", scheduleSearch);
+    this.ref = this.app.workspace.on("nd-book-dictionary-changed", (id) => { if (id === this.id) this.refresh(); });
+    this.refresh();
+  }
+
+  onClose() {
+    this.inputRevision++;
+    this.token = null;
+    window.clearTimeout(this.searchTimer);
+    if (this.ref) this.app.workspace.offref(this.ref);
+    this.pane?.cleanup();
+  }
+
+  async matchingEntries(dictionary = __ndw_bookEntries(this.app, this.id)) {
+    const query = __ndw_bookSearchKey(this.search.value);
+    return __ndw_bookSearchTerms(await dictionary, query, this.fromClipboard);
+  }
+
+  refresh() {
+    void this.render().catch(__ndw_bookNotice);
+  }
+
+  async render() {
+    const token = this.token = {};
+    const query = __ndw_bookSearchKey(this.search.value);
+    const dictionary = __ndw_bookEntries(this.app, this.id);
+    const [entries, allEntries, content] = await Promise.all([
+      this.matchingEntries(dictionary),
+      dictionary,
+      query ? __ndw_bookDocuments(this.app, this.note) : { items: [], failed: 0 }
+    ]);
+    if (token !== this.token || !this.results.isConnected) return;
+    this.results.empty();
+    const matches = query ? __ndw_bookSearchMatches(content.items, allEntries, query, this.fromClipboard) : [];
+    if (query && entries.length) this.results.createEl("h3", { text: "本书词条" });
+    if (!entries.length && !matches.length) this.results.createEl("p", { text: query ? "本书没有匹配的词条或笔记。" : "还没有本书词条。从书中的高亮涂抹即可收录。" });
+    for (const entry of entries) {
+      const row = __ndw_bookAction(this.results, "", async () => {
+        new __NdwBookEntryModal(this, await __ndw_resolveBookEntry(this.app, entry)).open();
+      });
+      row.addClass("ndw-book-dictionary-entry");
+      row.createEl("strong", { text: entry.sharedPath ? `${entry.word} · 已共享` : entry.word });
+      if (entry.aliases.length) row.createSpan({ cls: "ndw-book-dictionary-aliases", text: entry.aliases.join("、") });
+      const definition = __ndw_bookPlainDefinition(entry.definition).replace(/^[ \t]*[-+]\s+/gmu, "");
+      row.createSpan({ text: __ndw_termSnippet(definition) || "（暂无解释）" });
+    }
+    if (matches.length) {
+      this.results.createEl("h3", { text: `笔记匹配 ${matches.length} 处` });
+      const list = this.results.createDiv({ cls: "ndw-book-search-items" });
+      __ndw_appendBookSearchResults(list, this.note, matches, allEntries,
+        () => token === this.token && list.isConnected,
+        (item) => __ndw_jumpToBookMention(this.app, item, () => this.close()), { onAppend: () => this.pane?.position() });
+    }
+    if (content.failed) this.results.createEl("p", { text: `有 ${content.failed} 篇关联笔记未能读取。` });
+    if (!entries.length && !matches.length && query) {
+      const query = this.search.value.trim();
+      const global = await window.__ndwLookupIndexedDefinition?.(query);
+      if (global && token === this.token && this.results.isConnected) {
+        __ndw_bookAction(this.results, `大词典 · ${global.word}`, () => __ndw_showDictionaryPopover(this.app, global, this.search));
+      }
+    }
+    this.pane?.position();
+  }
+}
+
+class __NdwBookEntryModal extends __ndw_obsidian.Modal {
+  constructor(dictionary, entry) {
+    super(dictionary.app);
+    this.dictionary = dictionary;
+    this.entry = entry;
+  }
+
+  onOpen() {
+    this.titleEl.setText(this.entry.word);
+    this.modalEl.addClass("ndw-term-detail-modal");
+    this.pane = __ndw_confineModalToPane(this, this.dictionary.ownerLeaf, { width: 680, centerOnMobile: true });
+    this.render();
+  }
+
+  render(editing = false) {
+    this.editor?.destroy?.();
+    this.editor = null;
+    this.contentEl.empty();
+    const entry = this.entry;
+    const actions = this.contentEl.createDiv({ cls: "ndw-book-dictionary-controls" });
+    if (!editing) {
+      __ndw_bookAction(actions, "编辑词条", () => this.render(true));
+      __ndw_bookAction(actions, entry.sharedPath ? "取消共享" : "共享到大词典", async () => {
+        this.entry = await __ndw_shareBookEntry(this.app, entry.bookId, entry.id, !entry.sharedPath);
+        this.render();
+      });
+      if (entry.aliases.length) this.contentEl.createEl("p", { text: entry.aliases.join("、") });
+      const body = this.contentEl.createDiv({ cls: "ndw-term-detail-card" });
+      __ndw_renderMarkdown(this.app, entry.definition || "（暂无定义）", body, this.dictionary.note.file.path, this);
+      __ndw_mountBookMentions(this.app, this.dictionary.note, entry, this.contentEl, () => {
+        this.close();
+        if (this.dictionary.contentEl.isConnected) this.dictionary.close();
+      });
+      return;
+    }
+    const field = (label, value) => {
+      const group = this.contentEl.createEl("label", { cls: "ndw-book-dictionary-field" });
+      group.createSpan({ text: label });
+      const input = group.createEl("input", { attr: { type: "text" } });
+      input.value = value;
+      return input;
+    };
+    const word = field("词条", entry.word);
+    word.readOnly = Boolean(entry.sharedPath);
+    const aliases = field("同义词", entry.aliases.join("，"));
+    this.contentEl.createEl("p", { text: "定义" });
+    this.editor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(this.app, this.contentEl, entry.definition, this.dictionary.note.file.path);
+    const fallback = this.editor ? null : this.contentEl.createEl("textarea");
+    if (fallback) fallback.value = entry.definition;
+    const footer = this.contentEl.createDiv({ cls: "ndw-actions" });
+    __ndw_bookAction(footer, "取消", () => this.render());
+    __ndw_bookAction(footer, "保存", async () => {
+      if (!word.value.trim()) throw new Error("请填写词条名称");
+      this.entry = await __ndw_saveBookEntry(this.app, entry.bookId, {
+        word: word.value.trim(), aliases: __ndw_aliases(aliases.value),
+        definition: String(this.editor?.value ?? fallback?.value ?? "").trim()
+      }, entry.id);
+      this.titleEl.setText(this.entry.word);
+      this.render();
+    }).addClass("mod-cta");
+    this.pane?.position();
+  }
+
+  onClose() {
+    this.editor?.destroy?.();
+    this.pane?.cleanup();
+  }
+}
+
+class __NdwBookReviewModal extends __ndw_obsidian.Modal {
+  constructor(dictionary, entries) {
+    super(dictionary.app);
+    this.dictionary = dictionary;
+    this.entries = entries;
+    this.index = 0;
+  }
+
+  onOpen() {
+    this.titleEl.setText("本书词典复习");
+    this.modalEl.addClass("ndw-term-detail-modal");
+    this.pane = __ndw_confineModalToPane(this, this.dictionary.ownerLeaf, { width: 680, centerOnMobile: true });
+    this.render();
+  }
+
+  render() {
+    void this.renderEntry().catch(__ndw_bookNotice);
+  }
+
+  async renderEntry() {
+    const index = this.index;
+    const entry = await __ndw_resolveBookEntry(this.app, this.entries[index]);
+    if (index !== this.index || !this.contentEl.isConnected) return;
+    this.contentEl.empty();
+    this.contentEl.createDiv({ cls: "ndw-hint", text: `${index + 1} / ${this.entries.length} · 不熟 ${entry.score || 0}/10` });
+    const body = this.contentEl.createDiv({ cls: "ndw-term-detail-card" });
+    body.createEl("h3", { text: entry.word });
+    if (entry.aliases.length) body.createEl("p", { text: entry.aliases.join("、") });
+    __ndw_renderMarkdown(this.app, entry.definition || "（暂无定义）", body.createDiv(), this.dictionary.note.file.path, this);
+    const controls = this.contentEl.createDiv({ cls: "ndw-actions" });
+    const move = (delta) => { this.index = (index + delta + this.entries.length) % this.entries.length; this.render(); };
+    const rate = async (delta) => {
+      if (this.rating) return;
+      this.rating = true;
+      try {
+        await __ndw_bookMutate(async () => {
+          __ndwBookDictionaryCache.delete(entry.bookId);
+          const current = (await __ndw_bookEntries(this.app, entry.bookId)).find((item) => item.id === entry.id);
+          if (!current) throw new Error("该词条已被移除");
+          current.score = Math.max(0, Math.min(10, (Number(current.score) || 0) + delta));
+          await __ndw_writeBookEntry(this.app, current);
+          this.entries[index] = current;
+        });
+        if (this.index === index) move(1);
+      } finally { this.rating = false; }
+    };
+    __ndw_bookAction(controls, "上一条", () => move(-1));
+    __ndw_bookAction(controls, "不熟悉", () => rate(1));
+    __ndw_bookAction(controls, "熟悉", () => rate(-1));
+    __ndw_bookAction(controls, "下一条", () => move(1));
+  }
+
+  onClose() { this.pane?.cleanup(); }
+}
+
+function __ndw_markBookText(root, entries) {
+  if (!entries.length) return;
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement?.closest("a, button, code, pre, .frontmatter, .metadata-container, .ndw-book-term, .ndw-manual-link")
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  const nodes = [];
+  for (let node; (node = walker.nextNode());) nodes.push(node);
+  for (const node of nodes) {
+    const matches = findVisibleDefinitionMatches(node.data, entries);
+    if (!matches.length) continue;
+    const replacement = doc.createDocumentFragment();
+    let offset = 0;
+    for (const match of matches) {
+      replacement.append(node.data.slice(offset, match.from));
+      const term = doc.createElement("button");
+      term.type = "button";
+      term.className = "ndw-book-term";
+      term.dataset.ndwBookWord = match.word;
+      term.textContent = match.phrase;
+      replacement.append(term);
+      offset = match.to;
+    }
+    replacement.append(node.data.slice(offset));
+    node.replaceWith(replacement);
+  }
+}
+
+function __ndw_bookEditorExtension(app) {
+  const refresh = import_state3.StateEffect.define();
+  return import_view2.ViewPlugin.fromClass(class {
+    constructor(view) {
+      this.view = view;
+      this.decorations = import_view2.Decoration.none;
+      this.ref = app.workspace.on("nd-book-dictionary-changed", (id) => {
+        if (id === this.id) this.load(true);
+      });
+      this.load();
+    }
+
+    load(force = false) {
+      const file = this.view.state.field(__ndw_obsidian.editorInfoField, false)?.file;
+      const path = file?.path || "";
+      const note = path ? __ndw_bookNote(app, path) : null;
+      const id = __ndw_bookId(note?.frontmatter);
+      if (!force && this.id === id && this.path === path) return;
+      this.id = id;
+      this.path = path;
+      this.entries = [];
+      this.decorations = import_view2.Decoration.none;
+      if (!id) return;
+      const request = this.request = {};
+      void __ndw_bookEntries(app, id).then((entries) => {
+        if (this.request !== request || this.path !== path || this.id !== id) return;
+        this.view.dispatch({ effects: refresh.of(entries) });
+      }).catch((error) => console.warn("[ND] 本书词典读取失败", error));
+    }
+
+    update(update) {
+      this.load();
+      const effect = update.transactions.flatMap((transaction) => transaction.effects).find((item) => item.is(refresh));
+      if (effect) this.entries = effect.value;
+      if (!effect && !update.docChanged && !update.viewportChanged) return;
+      const entries = this.entries || [];
+      const ranges = [];
+      if (entries.length) {
+        for (const { from, to } of update.view.visibleRanges) {
+          const text = update.state.sliceDoc(from, to);
+          const markup = Array.from(text.matchAll(/!?(?:\[\[[^\]\n]+\]\]|\[[^\]\n]*\]\([^\n]*?\))|`+[^`\n]+`+|\{\{nd:[^}\n]+\}\}|(?:https?|weread):\/\/[^\s)]+/gu));
+          for (const match of findVisibleDefinitionMatches(text, entries)) {
+            if (markup.some((token) => match.from < token.index + token[0].length && match.to > token.index)) continue;
+            const start = from + match.from;
+            const end = from + match.to;
+            ranges.push(import_view2.Decoration.mark({
+              class: "ndw-book-term",
+              attributes: { "data-ndw-book-word": match.word }
+            }).range(start, end));
+          }
+        }
+      }
+      this.decorations = import_view2.Decoration.set(ranges, true);
+    }
+
+    destroy() {
+      this.request = null;
+      app.workspace.offref(this.ref);
+    }
+  }, { decorations: (plugin) => plugin.decorations });
+}
+
+function __ndw_bookForAnchor(app, anchor) {
+  const leaf = app.workspace.activeLeaf;
+  const view = leaf?.view;
+  if (!view?.contentEl?.contains(anchor)) return null;
+  if (view instanceof __NdwWeReadView) return view.currentNote;
+  return view.file?.path ? __ndw_bookNote(app, view.file.path) : null;
+}
+
+async function __ndw_openBookWord(app, note, word, anchor) {
+  const key = __ndw_norm(word);
+  const id = __ndw_bookId(note?.frontmatter);
+  if (!id || !key) return false;
+  const entries = await __ndw_bookEntries(app, id);
+  const raw = entries.find((entry) => __ndw_bookTerms(entry).includes(key));
+  if (!raw) return false;
+  const entry = await __ndw_resolveBookEntry(app, raw);
+  if (!anchor?.isConnected || __ndw_bookId(__ndw_bookForAnchor(app, anchor)?.frontmatter) !== id) return true;
+  const popover = globalThis.__ndwGetDefinitionPopover?.();
+  if (!popover) return false;
+  popover.openAtCoords({
+    ...entry,
+    definition: __ndw_bookLead(entry.definition),
+    key: entry.id,
+    file: note.file,
+    linkText: note.file.path,
+    __ndwBookEdit: () => new __NdwBookEntryModal(new __NdwBookDictionaryModal(app, note), entry).open()
+  }, anchor.getBoundingClientRect(), anchor.ownerDocument);
+  const el = anchor.ownerDocument.querySelector(".definition-popover");
+  const pane = anchor.closest(".view-content");
+  if (el && pane) __ndwPopoverPanes.set(el, pane);
+  if (el) {
+    __ndwPopoverAnchors.set(el, anchor);
+    __ndw_mountBookMentions(app, note, entry, el, () => popover.unmount(), 4);
+  }
+  __ndw_confinePopovers();
+  return true;
+}
+
+function __ndw_registerBookDictionary(plugin) {
+  const app = plugin.app;
+  const refreshFiles = (file, previousPath = "") => {
+    const paths = [file.path, previousPath];
+    for (const id of [...__ndwBookDictionaryCache.keys()]) {
+      if (!paths.some((path) => path.startsWith(__ndw_bookFolder(id) + "/"))) continue;
+      __ndw_bookChanged(app, id);
+    }
+  };
+  for (const event of ["create", "modify", "delete", "rename"]) plugin.registerEvent(app.vault.on(event, refreshFiles));
+  plugin.registerEvent(app.metadataCache.on("changed", (file, _data, cache) => {
+    if (__ndw_bookId(cache?.frontmatter)) __ndwBookDocuments.clear();
+  }));
+  for (const event of ["delete", "rename"]) {
+    plugin.registerEvent(app.vault.on(event, (file, previousPath) => {
+      if (file.extension === "md" || previousPath?.endsWith(".md")) __ndwBookDocuments.clear();
+    }));
+  }
+  plugin.register(() => __ndwBookDocuments.clear());
+  plugin.registerEvent(app.workspace.on("note-definitions-changed", () => {
+    for (const [id, pending] of __ndwBookDictionaryCache) {
+      void pending.then((entries) => {
+        if (__ndwBookDictionaryCache.get(id) === pending && entries.some((entry) => entry.sharedPath)) __ndw_bookChanged(app, id);
+      }).catch(() => {});
+    }
+  }));
+  plugin.registerEditorExtension(__ndw_bookEditorExtension(app));
+  plugin.registerMarkdownPostProcessor(async (el, context) => {
+    const note = __ndw_bookNote(app, context.sourcePath);
+    if (!note) return;
+    try { __ndw_markBookText(el, await __ndw_bookEntries(app, __ndw_bookId(note.frontmatter))); }
+    catch (error) { console.warn("[ND] 本书词典读取失败", error); }
+  }, 500);
+  plugin.addCommand({
+    id: "book-dictionary",
+    name: "打开本书词典",
+    checkCallback(checking) {
+      const view = app.workspace.activeLeaf?.view;
+      const note = view instanceof __NdwWeReadView ? view.currentNote : __ndw_bookNote(app, view?.file?.path || "");
+      if (!__ndw_bookId(note?.frontmatter)) return false;
+      if (!checking) new __NdwBookDictionaryModal(app, note, view?.editor?.getSelection?.() || "").open();
+      return true;
+    }
+  });
+}
+
 class __NdwSmearModal extends __ndw_obsidian.Modal {
   constructor(plugin, note, highlight, onDone, passage = null) {
     super(plugin.app);
@@ -18382,6 +19044,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.onDone = onDone;
     this.initialPassage = passage;
     this.passage = passage;
+    this.bookId = __ndw_bookId(note.frontmatter, highlight);
     const sourcePath = note.file?.path || "";
     this.passageDraft = passage || { sourcePath, sourceTitle: sourcePath ? note.file.basename : "" };
     this.title = String(note.frontmatter.title || note.file.basename);
@@ -18508,6 +19171,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       if (passage) text.setValue(passage.remarks ?? (passage.aliases || []).join(", "));
     });
     this.updateSecondaryField();
+    if (this.bookId) {
+      const setting = new __ndw_obsidian.Setting(this.contentEl).setName("收录到");
+      this.bookScopeRow = setting.settingEl;
+      this.bookScopeRow.style.display = passage ? "none" : "";
+      setting.addDropdown((dropdown) => {
+        this.bookScope = dropdown.selectEl;
+        dropdown.addOption("book", "本书词典").addOption("global", "大词典").setValue("book");
+      });
+    }
     const definitionSetting = new __ndw_obsidian.Setting(this.contentEl)
       .setName("定义")
       .setDesc("ND 字段 definition；可留空；默认整条高亮，可编辑。");
@@ -18568,6 +19240,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     const current = this.getDefinitionValue();
     const hasEdits = current !== this.generatedDefinition;
     this.passage = asPassage ? this.passageDraft : null;
+    if (this.bookScopeRow) this.bookScopeRow.style.display = asPassage ? "none" : "";
     this.termLabel = asPassage ? "问题或标题" : "词条";
     this.modeButtons.forEach((button, index) => button.setAttribute("aria-pressed", String(index === Number(asPassage))));
     this.updateSecondaryField();
@@ -18894,7 +19567,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       }
       return;
     }
-    if (!__ndw_ready()) {
+    const bookOnly = this.bookId && this.bookScope?.value === "book";
+    if (!bookOnly && !__ndw_ready()) {
       new __ndw_obsidian.Notice("ND 写入器未就绪：请开启“百万词条模式”和“确定性分片”，并重载 ND。", 8000);
       return;
     }
@@ -18910,6 +19584,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.saveButton.disabled = true;
     this.saveButton.setText("写入中…");
     try {
+      if (bookOnly) {
+        await __ndw_saveBookEntry(this.app, this.bookId, {
+          word, aliases, definition, sourcePath: this.note.file?.path || ""
+        });
+        new __ndw_obsidian.Notice(`已加入本书词典：${word}`);
+        this.close();
+        window.setTimeout(() => this.onDone("saved"), 80);
+        return;
+      }
       const existing = (await __ndw_findExisting(word)) || (await window.__ndwLookupIndexedDefinition?.(word));
       if (existing) {
         this.saveButton.disabled = false;
@@ -19466,6 +20149,425 @@ class __NdwWeReadFavoritesModal extends __ndw_obsidian.Modal {
   }
 }
 
+function __ndw_bookSearchKey(value) {
+  return __ndw_norm(String(value || "").replace(/[\u00ad\u200b\ufeff]/gu, "")).replace(/\s+/gu, " ");
+}
+
+function __ndw_bookSearchTerms(entries, query, fromClipboard) {
+  if (!query) return entries;
+  const fromSelection = fromClipboard
+    ? new Set(findVisibleDefinitionMatches(query, entries.map((entry) => ({
+      word: __ndw_bookSearchKey(entry.word), aliases: entry.aliases.map(__ndw_bookSearchKey)
+    }))).map(({ word }) => word))
+    : new Set();
+  return entries.filter(({ word, aliases }) =>
+    fromSelection.has(__ndw_bookSearchKey(word)) ||
+    [word, ...aliases].some((value) => __ndw_bookSearchKey(value).includes(query))
+  );
+}
+
+function __ndw_bookSearchMatches(items, entries, query, fromClipboard) {
+  const matchingEntries = __ndw_bookSearchTerms(entries, query, fromClipboard).map((entry) => ({
+    word: __ndw_bookSearchKey(entry.word), aliases: entry.aliases.map(__ndw_bookSearchKey)
+  }));
+  return items.filter((item) => item.key.includes(query)
+    || findVisibleDefinitionMatches(item.key, matchingEntries).length > 0);
+}
+
+function __ndw_bookQueryRanges(text, query) {
+  if (!__ndw_bookSearchKey(text).includes(query)) return [];
+  let normalized = "";
+  const offsets = [];
+  for (const part of text.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+    const value = part[0].replace(/[\u00ad\u200b\ufeff]/gu, "").normalize("NFKC").toLowerCase();
+    const from = part.index;
+    const to = from + part[0].length;
+    for (const character of value) {
+      if (/\s/u.test(character)) {
+        if (!normalized) continue;
+        if (normalized.endsWith(" ")) {
+          offsets[offsets.length - 1].to = to;
+          continue;
+        }
+        normalized += " ";
+      } else {
+        normalized += character;
+      }
+      for (let index = 0; index < character.length; index++) offsets.push({ from, to });
+    }
+  }
+  const ranges = [];
+  for (let index = normalized.indexOf(query); index !== -1; index = normalized.indexOf(query, index + query.length)) {
+    ranges.push({ from: offsets[index].from, to: offsets[index + query.length - 1].to });
+  }
+  return ranges;
+}
+
+function __ndw_renderBookSearchText(element, text, entries, query = "") {
+  const ranges = query ? __ndw_bookQueryRanges(text, query) : findVisibleDefinitionMatches(text, entries);
+  let offset = 0;
+  for (const match of ranges) {
+    if (match.from < offset) continue;
+    element.append(text.slice(offset, match.from));
+    element.createEl("strong", { cls: "ndw-book-search-term", text: text.slice(match.from, match.to) });
+    offset = match.to;
+  }
+  element.append(text.slice(offset));
+}
+
+function __ndw_appendBookSearchResults(list, note, matches, entries, isCurrent, openItem, { onAppend, query } = {}) {
+  let rendered = 0;
+  let more;
+  const append = () => {
+    if (!isCurrent()) return;
+    more?.remove();
+    const end = Math.min(rendered + 40, matches.length);
+    for (; rendered < end; rendered++) {
+      const item = matches[rendered];
+      const button = __ndw_bookAction(list, "", () => openItem(item));
+      button.addClass("ndw-book-search-result");
+      __ndw_renderBookSearchText(button.createSpan({ cls: "ndw-book-search-text" }), item.text, entries, query);
+      const caption = [item.highlight ? "高亮" : "笔记", item.file.path !== note?.file.path ? (item.bookTitle || item.file.basename) : "", item.chapter];
+      button.createSpan({ cls: "ndw-book-search-caption", text: caption.filter(Boolean).join(" · ") });
+    }
+    if (rendered < matches.length) {
+      more = __ndw_bookAction(list, `显示更多（剩余 ${matches.length - rendered} 条）`, append);
+      more.addClass("ndw-book-search-more");
+    }
+    onAppend?.();
+  };
+  append();
+}
+
+function __ndw_bookSearchLines(file, markdown, highlights = __ndw_parseHighlights(markdown)) {
+  const byLine = new Map(highlights.map((highlight) => [highlight.line, highlight]));
+  const lines = markdown.split(/\r?\n/u);
+  const items = [];
+  let beginning = 0;
+  if (lines[0]?.replace(/^\ufeff/u, "").trim() === "---") {
+    const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/u.test(line));
+    if (end >= 0) beginning = end + 1;
+  }
+  let chapter = "";
+  let metadata = false;
+  for (let line = beginning; line < lines.length; line++) {
+    const raw = lines[line];
+    const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(raw);
+    if (heading?.[1] === "#") metadata = heading[2] === "元数据";
+    if (metadata || /^\s*>\s*⏱/u.test(raw)) continue;
+    const highlight = byLine.get(line);
+    const text = highlight?.text || raw
+      .replace(/\{\{nd:([^}]+)\}\}/gu, "$1")
+      .replace(/!?\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/gu, (_, target, alias) => alias || target)
+      .replace(/!?\[([^\]]*)\]\(<[^>]+>\)|!?\[([^\]]*)\]\([^)]*\)/gu, (_, angled, normal) => angled ?? normal)
+      .replace(/^(?:(?:\s*>)+\s*)?(?:📌\s*|#{1,6}\s+|[-*+]\s+|\d+\.\s+)?/u, "")
+      .replace(/https?:\/\/[^\s>]+|weread:\/\/[^\s>]+|\[\^[^\]]+\]|[*_`]/gu, "")
+      .trim();
+    if (heading) chapter = text;
+    const key = __ndw_bookSearchKey(text);
+    if (key && /[\p{L}\p{N}]/u.test(key)) items.push({ file, line, text, key, chapter, highlight, heading: Boolean(heading) });
+  }
+  return items;
+}
+
+function __ndw_bookSearchSnippet(item, query) {
+  if (item.text.length <= 240) return item.text;
+  const hit = Math.max(0, item.key.indexOf(query));
+  const start = Math.max(0, Math.min(item.text.length - 220, hit - 55));
+  const end = Math.min(item.text.length, start + 220);
+  return (start ? "…" : "") + item.text.slice(start, end) + (end < item.text.length ? "…" : "");
+}
+
+const __ndwBookDocuments = new Map();
+
+function __ndw_bookDocuments(app, note) {
+  const path = note.file.path;
+  const bookId = __ndw_bookId(note.frontmatter);
+  const cacheKey = JSON.stringify([bookId, path]);
+  const cached = __ndwBookDocuments.get(cacheKey);
+  if (cached) {
+    __ndwBookDocuments.delete(cacheKey);
+    __ndwBookDocuments.set(cacheKey, cached);
+    return cached;
+  }
+  const pending = (async () => {
+    const others = bookId ? app.vault.getMarkdownFiles().filter((file) =>
+      file.path !== path && __ndw_bookId(app.metadataCache.getFileCache(file)?.frontmatter) === bookId) : [];
+    others.sort((a, b) => a.path.localeCompare(b.path, "zh", { numeric: true }));
+    const files = [note.file, ...others];
+    const items = [];
+    let failed = 0;
+    for (let offset = 0; offset < files.length; offset += 8) {
+      const batch = await Promise.allSettled(files.slice(offset, offset + 8).map(async (file) => {
+        return __ndw_bookSearchLines(file, await app.vault.cachedRead(file));
+      }));
+      for (const result of batch) {
+        if (result.status === "fulfilled") items.push(...result.value);
+        else failed++;
+      }
+    }
+    return { items, failed };
+  })();
+  __ndwBookDocuments.set(cacheKey, pending);
+  if (__ndwBookDocuments.size > 6) __ndwBookDocuments.delete(__ndwBookDocuments.keys().next().value);
+  void pending.then(({ failed }) => {
+    if (failed && __ndwBookDocuments.get(cacheKey) === pending) __ndwBookDocuments.delete(cacheKey);
+  }, () => {
+    if (__ndwBookDocuments.get(cacheKey) === pending) __ndwBookDocuments.delete(cacheKey);
+  });
+  return pending;
+}
+
+function __ndw_bookMentionMatches(items, entry) {
+  const [word, ...aliases] = [entry.word, ...entry.aliases].map(__ndw_bookSearchKey);
+  const candidate = { word, aliases };
+  const phrases = [word, ...aliases].filter(Boolean);
+  return items.flatMap((item) => {
+    if (item.heading || !phrases.some((phrase) => item.key.includes(phrase))) return [];
+    const first = findVisibleDefinitionMatches(item.key, [candidate])[0];
+    return first ? [{ ...item, phrase: first.phrase }] : [];
+  });
+}
+
+function __ndw_bookPlainDefinition(definition) {
+  return __ndw_previewDefinition(definition)
+    .replace(/!?\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/gu, (_, target, alias) => alias || target)
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/gu, "$1");
+}
+
+function __ndw_bookLead(definition) {
+  const body = __ndw_bookPlainDefinition(definition).split(/\r?\n/u, 1)[0];
+  const sentence = body.match(/^.+?[。！？](?:[”’」』）])?/u)?.[0] || body;
+  return __ndw_termSnippet(sentence.replace(/^\s*[-+>]+\s*/u, "")) || "（暂无简述）";
+}
+
+async function __ndw_jumpToBookMention(app, item, beforeJump) {
+  const view = app.workspace.activeLeaf?.view;
+  const row = view instanceof __NdwWeReadView && view.currentNote?.file.path === item.file.path && item.highlight &&
+    view.highlightRows.find(({ key }) => key === __ndw_highlightKey(item.highlight));
+  beforeJump?.();
+  if (row) {
+    view.clearBookSearch?.();
+    view.contentEl.querySelector(".ndw-hl-located")?.classList.remove("ndw-hl-located");
+    row.row.classList.add("ndw-hl-located");
+    view.setReadingAlignment(row);
+    return;
+  }
+  const leaf = app.workspace.getLeaf("tab");
+  await leaf.openFile(item.file, { active: true, eState: { line: item.line } });
+  const editor = leaf.view?.editor;
+  if (editor && leaf.view.getMode?.() === "source") {
+    const position = { line: item.line, ch: 0 };
+    editor.setCursor(position);
+    editor.scrollIntoView({ from: position, to: position }, true);
+  }
+}
+
+function __ndw_mountBookMentions(app, note, entry, parent, beforeJump, pageSize = 8) {
+  const section = parent.createDiv({ cls: "ndw-book-mentions" });
+  const status = section.createDiv({ cls: "ndw-book-mentions-title", attr: { role: "status" }, text: "正在查找本书提及…" });
+  void __ndw_bookDocuments(app, note).then(({ items, failed }) => {
+    if (!section.isConnected) return;
+    const matches = __ndw_bookMentionMatches(items, entry);
+    status.setText(`已导入笔记中提及 ${matches.length} 处${failed ? ` · ${failed} 篇未能读取` : ""}`);
+    if (!matches.length) return;
+    let rendered = 0;
+    let lastGroup;
+    let list;
+    const append = () => {
+      section.querySelector(".ndw-book-mentions-more")?.remove();
+      const end = Math.min(rendered + pageSize, matches.length);
+      for (; rendered < end; rendered++) {
+        const item = matches[rendered];
+        const group = JSON.stringify([item.file.path, item.chapter]);
+        if (group !== lastGroup) {
+          lastGroup = group;
+          const heading = item.chapter || "未分章";
+          section.createDiv({
+            cls: "ndw-book-mentions-chapter",
+            text: item.file.path === note.file.path ? heading : `${item.file.basename} · ${heading}`
+          });
+          list = section.createDiv({ cls: "ndw-book-mentions-list" });
+        }
+        __ndw_bookAction(list, __ndw_bookSearchSnippet(item, item.phrase), () =>
+          __ndw_jumpToBookMention(app, item, beforeJump)).addClass("ndw-book-mention");
+      }
+      if (rendered < matches.length) {
+        __ndw_bookAction(section, `显示更多（剩余 ${matches.length - rendered} 处）`, append).addClass("ndw-book-mentions-more");
+      }
+    };
+    append();
+  }).catch(() => {
+    if (section.isConnected) status.setText("暂时无法读取本书提及。");
+  });
+}
+
+async function __ndw_readClipboardText() {
+  try {
+    return await navigator.clipboard.readText();
+  } catch (error) {
+    if (!__ndw_obsidian.Platform.isDesktopApp) throw error;
+    const clipboard = require("electron").clipboard;
+    if (!clipboard?.readText) throw error;
+    return clipboard.readText();
+  }
+}
+
+function __ndw_mountBookSearch(view, note, readingBody, topActions) {
+  const app = view.app;
+  const bookId = __ndw_bookId(note.frontmatter);
+  const host = view.contentEl.createDiv({ cls: "ndw-book-search" });
+  view.contentEl.insertBefore(host, readingBody);
+  const bar = host.createDiv({ cls: "ndw-book-search-bar" });
+  const input = bar.createEl("input", {
+    attr: { type: "search", placeholder: "搜索本书笔记或词条", "aria-label": "搜索本书笔记或词条", enterkeyhint: "search" }
+  });
+  const actions = topActions.createDiv({ cls: "ndw-book-search-actions", attr: { role: "group", "aria-label": "本书搜索" } });
+  const clipboard = actions.createEl("button", {
+    attr: { type: "button", title: "从剪贴板查本书词条", "aria-label": "从剪贴板查本书词条" }
+  });
+  __ndw_obsidian.setIcon(clipboard, "clipboard");
+  const toggle = actions.createEl("button", {
+    attr: { type: "button", title: "搜索本书", "aria-label": "搜索本书", "aria-expanded": "false" }
+  });
+  __ndw_obsidian.setIcon(toggle, "search");
+  const results = host.createDiv({ cls: "ndw-book-search-results", attr: { role: "region", "aria-label": "本书搜索结果" } });
+  const resultHeader = results.createDiv({ cls: "ndw-book-search-result-header" });
+  const status = resultHeader.createDiv({ cls: "ndw-hint", attr: { role: "status" } });
+  const close = resultHeader.createEl("button", {
+    attr: { type: "button", title: "清除本书搜索", "aria-label": "清除本书搜索" }
+  });
+  __ndw_obsidian.setIcon(close, "x");
+  const itemsEl = results.createDiv({ cls: "ndw-book-search-items" });
+  host.hidden = true;
+  bar.hidden = true;
+  results.hidden = true;
+
+  const showInput = (visible) => {
+    bar.hidden = !visible;
+    host.hidden = !visible && results.hidden;
+    toggle.setAttribute("aria-expanded", String(visible));
+    const label = visible ? "收起本书搜索" : "搜索本书";
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("title", label);
+  };
+
+  let fromClipboard = false;
+  let timer;
+  let inputRevision = 0;
+  let request = 0;
+  let savedScroll = 0;
+
+  const showResults = (active) => {
+    if (active !== view.bookSearchActive) {
+      if (active) {
+        view.flushScrollProgress();
+        view.alignmentTarget = null;
+        savedScroll = view.contentEl.scrollTop;
+      }
+      view.bookSearchActive = active;
+      readingBody.hidden = active;
+      results.hidden = !active;
+      host.hidden = !active && bar.hidden;
+      view.contentEl.scrollTop = active ? 0 : savedScroll;
+    }
+  };
+
+  const search = async () => {
+    window.clearTimeout(timer);
+    const token = ++request;
+    const query = __ndw_bookSearchKey(input.value);
+    showResults(Boolean(query));
+    itemsEl.empty();
+    if (!query) return;
+    status.setText("正在查找…");
+    try {
+      const [dictionaryResult, content] = await Promise.all([
+        __ndw_bookEntries(app, bookId).then((entries) => ({ entries, failed: false }), () => ({ entries: [], failed: true })),
+        __ndw_bookDocuments(app, note)
+      ]);
+      if (!host.isConnected || token !== request) return;
+      const matches = __ndw_bookSearchMatches(content.items, dictionaryResult.entries, query, fromClipboard);
+      status.setText((matches.length ? `笔记匹配 ${matches.length} 处` : "本书笔记没有匹配内容。")
+        + (content.failed ? ` 有 ${content.failed} 篇关联笔记未能读取。` : "")
+        + (dictionaryResult.failed ? " 本书词典暂时无法读取。" : ""));
+      __ndw_appendBookSearchResults(itemsEl, note, matches, dictionaryResult.entries,
+        () => host.isConnected && token === request, (item) => __ndw_jumpToBookMention(app, item));
+    } catch (error) {
+      if (host.isConnected && token === request) status.setText(`搜索失败：${error?.message || error}`);
+    }
+  };
+
+  const schedule = (event) => {
+    inputRevision++;
+    request++;
+    fromClipboard = false;
+    window.clearTimeout(timer);
+    if (!event.isComposing) timer = window.setTimeout(() => void search(), 120);
+  };
+  input.addEventListener("input", schedule);
+  input.addEventListener("compositionend", schedule);
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      clearSearch();
+      toggle.focus({ preventScroll: true });
+    } else void search();
+  });
+  const clearSearch = () => {
+    inputRevision++;
+    input.value = "";
+    fromClipboard = false;
+    showInput(false);
+    void search();
+  };
+  view.clearBookSearch = clearSearch;
+  toggle.addEventListener("click", () => {
+    if (!bar.hidden) {
+      clearSearch();
+      return;
+    }
+    showInput(true);
+    input.focus({ preventScroll: true });
+  });
+  close.addEventListener("click", () => {
+    clearSearch();
+    toggle.focus({ preventScroll: true });
+  });
+  clipboard.addEventListener("click", async () => {
+    const revision = ++inputRevision;
+    clipboard.disabled = true;
+    try {
+      const value = String(await __ndw_readClipboardText() || "").trim();
+      if (!host.isConnected || revision !== inputRevision) return;
+      if (!value) {
+        new __ndw_obsidian.Notice("剪贴板里没有可搜索的文字。");
+        return;
+      }
+      showInput(false);
+      fromClipboard = true;
+      input.value = value.replace(/\s+/gu, " ");
+      await search();
+    } catch {
+      if (host.isConnected) new __ndw_obsidian.Notice("无法读取剪贴板，可以长按搜索框粘贴后搜索。");
+    } finally {
+      clipboard.disabled = false;
+    }
+  });
+
+  const ref = app.workspace.on("nd-book-dictionary-changed", (changedId) => {
+    if (changedId === bookId && view.bookSearchActive && host.isConnected) void search();
+  });
+  return () => {
+    request++;
+    window.clearTimeout(timer);
+    app.workspace.offref(ref);
+    if (view.clearBookSearch === clearSearch) view.clearBookSearch = null;
+  };
+}
+
 class __NdwWeReadView extends __ndw_obsidian.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -19564,6 +20666,11 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   finishReading() {
+    if (this.bookDictionaryRef) this.app.workspace.offref(this.bookDictionaryRef);
+    this.bookDictionaryRef = null;
+    this.unmountBookSearch?.();
+    this.unmountBookSearch = null;
+    this.bookSearchActive = false;
     this.flushScrollProgress();
     this.scrollListeners?.abort();
     this.scrollListeners = null;
@@ -19596,7 +20703,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   beginScrollGesture(event) {
-    if (!event.isTrusted || event.defaultPrevented || !this.highlightRows.length) return;
+    if (this.bookSearchActive || !event.isTrusted || event.defaultPrevented || !this.highlightRows.length) return;
     if (event.type === "wheel" && (event.ctrlKey || !event.deltaY)) return;
     if (event.type === "touchmove") {
       if (event.touches.length !== 1) return;
@@ -19728,13 +20835,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
 
   async syncProgressFromDisk() {
     const note = this.currentNote;
-    if (!note || !this.highlightRows.length || this.progressRead || this.scrollGesture ||
+    if (!note || this.bookSearchActive || !this.highlightRows.length || this.progressRead || this.scrollGesture ||
         this.pendingBookmarkWrite || this.returnToRandom) return;
     const token = this.renderToken;
     this.progressRead = __ndw_loadProgress(this.app);
     try {
       const progress = await this.progressRead;
-      if (token !== this.renderToken || this.scrollGesture || this.pendingBookmarkWrite) return;
+      if (token !== this.renderToken || this.bookSearchActive || this.scrollGesture || this.pendingBookmarkWrite) return;
       const bookmark = __ndw_bookmarkFor(progress, note.file.path);
       // Legacy bookmarks remain available on open, but cannot drive a live scroll.
       if (!bookmark?.revision || !bookmark.writerId ||
@@ -19871,16 +20978,56 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       });
     }
     const toolbar = this.contentEl.createDiv({ cls: "ndw-tab-toolbar" });
-    const search = toolbar.createEl("input", { type: "search", attr: { placeholder: "筛选书名或作者" } });
+    const searchBox = toolbar.createDiv({ cls: "ndw-book-dictionary-search ndw-shelf-search" });
+    const search = searchBox.createEl("input", { type: "search", attr: { placeholder: "搜索书名、作者或笔记内容", "aria-label": "搜索微信读书书单和笔记" } });
+    const clipboard = __ndw_bookAction(searchBox, "", async () => {
+      const revision = this.shelfSearchRevision;
+      const text = String(await __ndw_readClipboardText() || "").trim();
+      if (!search.isConnected || revision !== this.shelfSearchRevision) return;
+      if (!text) {
+        new __ndw_obsidian.Notice("剪贴板里没有可搜索的文字。");
+        return;
+      }
+      search.value = text.replace(/\s+/gu, " ");
+      runSearch();
+    });
+    clipboard.setAttrs({ title: "搜索剪贴板文字", "aria-label": "搜索剪贴板文字" });
+    __ndw_obsidian.setIcon(clipboard, "clipboard");
     search.value = this.query;
-    search.addEventListener("input", () => {
-      if (this.searchTimer) window.clearTimeout(this.searchTimer);
-      this.searchTimer = window.setTimeout(() => {
-        this.searchTimer = null;
-        this.query = search.value;
-        this.visible = this.pageSize;
-        this.renderNotes();
-      }, 120);
+    const clear = searchBox.createEl("button", {
+      cls: "nd-ency-nav-btn nd-ency-close-btn ndw-shelf-clear",
+      attr: { type: "button", title: "清除搜索", "aria-label": "清除搜索" }
+    });
+    __ndw_obsidian.setIcon(clear, "x");
+    const syncClear = () => { clear.hidden = !search.value; };
+    syncClear();
+    const runSearch = () => {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+      if (!search.isConnected) return;
+      syncClear();
+      this.query = search.value;
+      this.visible = this.pageSize;
+      this.renderNotes();
+    };
+    this.shelfSearchRevision = 0;
+    clear.addEventListener("click", () => {
+      this.shelfSearchRevision++;
+      search.value = "";
+      runSearch();
+      search.focus({ preventScroll: true });
+    });
+    const scheduleSearch = (event) => {
+      syncClear();
+      this.shelfSearchRevision++;
+      this.shelfSearchRequest = null;
+      window.clearTimeout(this.searchTimer);
+      if (!event.isComposing) this.searchTimer = window.setTimeout(runSearch, 240);
+    };
+    search.addEventListener("input", scheduleSearch);
+    search.addEventListener("compositionend", scheduleSearch);
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) runSearch();
     });
     const sort = toolbar.createEl("select", { attr: { "aria-label": "排序方式" } });
     for (const [value, label] of [["read", "最近阅读"], ["modified", "最近修改"], ["title", "书名"], ["author", "作者"]]) {
@@ -19903,6 +21050,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     favoritesButton.addEventListener("click", () => new __NdwWeReadFavoritesModal(this.app, this.leaf).open());
     this.countEl = toolbar.createSpan({ cls: "ndw-count" });
     this.visible = this.pageSize;
+    this.shelfNoteResults = this.contentEl.createDiv({ cls: "ndw-shelf-note-results" });
     this.noteListEl = this.contentEl.createDiv({ cls: "ndw-book-list" });
     this.renderNotes();
     this.contentEl.scrollTop = 0;
@@ -19960,8 +21108,9 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       coverEl.setText("📖");
     }
     const info = card.createDiv({ cls: "ndw-book-info" });
-    info.createDiv({ cls: "ndw-book-title", text: title });
-    info.createDiv({ cls: "ndw-book-author", text: author });
+    const query = __ndw_bookSearchKey(this.query);
+    __ndw_renderBookSearchText(info.createDiv({ cls: "ndw-book-title" }), title, [], query);
+    __ndw_renderBookSearchText(info.createDiv({ cls: "ndw-book-author" }), author, [], query);
     const meta = [];
     const lastRead = note.frontmatter.lastReadDate || note.frontmatter.readingDate;
     if (lastRead) meta.push(`阅读 ${String(lastRead).slice(0, 10)}`);
@@ -20014,15 +21163,16 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
     this.noteListEl.empty();
-    const key = this.query.trim().toLowerCase();
-    this.filteredNotes = this.sortedNotes(this.notes.filter((note) => {
+    const key = __ndw_bookSearchKey(this.query);
+    const sorted = this.sortedNotes(this.notes);
+    this.filteredNotes = sorted.filter((note) => {
       if (!key) return true;
-      return `${note.frontmatter.title || note.file.basename} ${note.frontmatter.author || ""}`.toLowerCase().includes(key);
-    }));
+      return __ndw_bookSearchKey(`${note.frontmatter.title || note.file.basename} ${note.frontmatter.author || ""}`).includes(key);
+    });
+    void this.renderShelfNoteMatches(key, sorted).catch(__ndw_bookNotice);
     this.renderedCount = 0;
     this.countEl.setText(`${this.filteredNotes.length} 本`);
     if (!this.filteredNotes.length) {
-      this.noteListEl.createEl("p", { cls: "ndw-hint", text: "没有匹配的微信读书笔记。" });
       return;
     }
     this.sentinelEl = this.noteListEl.createDiv({ cls: "ndw-load-sentinel" });
@@ -20032,6 +21182,43 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       this.appendNextPage();
     });
     this.appendNextPage();
+  }
+
+  async renderShelfNoteMatches(query, notes) {
+    const request = this.shelfSearchRequest = {};
+    const host = this.shelfNoteResults;
+    host.empty();
+    host.hidden = !query;
+    if (!query) return;
+    const isCurrent = () => request === this.shelfSearchRequest && host.isConnected;
+    const status = host.createDiv({ cls: "ndw-hint", attr: { role: "status" }, text: "正在搜索笔记内容…" });
+    const matches = [];
+    let failed = 0;
+    for (let offset = 0; offset < notes.length && isCurrent(); offset += 12) {
+      const batch = await Promise.allSettled(notes.slice(offset, offset + 12).map(async (note) => {
+        const markdown = await this.app.vault.cachedRead(note.file);
+        if (!isCurrent()) return [];
+        const bookTitle = String(note.frontmatter.title || note.file.basename);
+        return __ndw_bookSearchLines(note.file, markdown)
+          .filter((item) => !item.heading && item.key.includes(query))
+          .map((item) => ({ ...item, note, bookTitle }));
+      }));
+      for (const result of batch) {
+        if (result.status === "fulfilled") matches.push(...result.value);
+        else failed++;
+      }
+    }
+    if (!isCurrent()) return;
+    status.setText((matches.length ? `笔记匹配 ${matches.length} 处` : "没有匹配的笔记内容。")
+      + (failed ? ` 有 ${failed} 篇笔记未能读取。` : ""));
+    if (!matches.length) return;
+    const list = host.createDiv({ cls: "ndw-book-search-items" });
+    __ndw_appendBookSearchResults(list, null, matches, [], isCurrent, async (item) => {
+      if (!item.highlight) return __ndw_jumpToBookMention(this.app, item);
+      const key = __ndw_highlightKey(item.highlight);
+      await this.showHighlights(item.note, { lastHighlightKey: key });
+      this.highlightRows.find((row) => row.key === key)?.row.classList.add("ndw-hl-located");
+    }, { query });
   }
 
   async showHighlights(note, bookmark = null) {
@@ -20055,6 +21242,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       }
       new __NdwWeReadCardBrowserModal(this.app, this.currentNote, this.currentHighlights, this.leaf, this.plugin).open();
     });
+    const bookId = __ndw_bookId(note.frontmatter);
+    if (bookId) __ndw_bookAction(topActions, "本书词典", () => new __NdwBookDictionaryModal(this.app, note).open());
     const cover = String(note.frontmatter.cover || "");
     const header = this.contentEl.createDiv({ cls: "ndw-note-head" });
     const coverEl = header.createDiv({ cls: "ndw-note-cover" });
@@ -20079,25 +21268,45 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }
     if (renderToken !== this.renderToken) return;
     const highlights = __ndw_parseHighlights(content);
-    if (!highlights.length) {
-      this.contentEl.createEl("p", { cls: "ndw-hint", text: "这本书没有 📌 高亮。" });
-      return;
-    }
     this.currentNote = note;
     this.currentHighlights = highlights;
+    const readingBody = this.contentEl.createDiv({ cls: "ndw-book-reading-body" });
+    this.unmountBookSearch = __ndw_mountBookSearch(this, note, readingBody, topActions);
+    if (!highlights.length) {
+      readingBody.createEl("p", { cls: "ndw-hint", text: "这本书没有 📌 高亮。" });
+      return;
+    }
     void __ndw_loadSmearCounts(this.app);
     await __ndw_loadHighlightFavorites(this.app);
     if (renderToken !== this.renderToken) return;
-    const head = this.contentEl.createDiv({ cls: "ndw-highlight-head" });
+    const head = readingBody.createDiv({ cls: "ndw-highlight-head" });
     head.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条高亮` });
     head.createDiv({ cls: "ndw-hint", text: "点每条右侧“涂抹”，选词后加入 ND。" });
 
-    const list = this.contentEl.createDiv({ cls: "ndw-reading-highlights" });
+    const list = readingBody.createDiv({ cls: "ndw-reading-highlights" });
+    const bookRows = [];
+    let displayedBookTerms = "";
+    const refreshBookWords = async () => {
+      const entries = await __ndw_bookEntries(this.app, bookId);
+      if (!list.isConnected || renderToken !== this.renderToken) return;
+      const terms = entries.map((entry) => JSON.stringify([entry.word, entry.aliases])).join("\n");
+      if (terms === displayedBookTerms) return;
+      displayedBookTerms = terms;
+      for (const { textEl, text } of bookRows) {
+        textEl.setText(text);
+        __ndw_markBookText(textEl, entries);
+      }
+    };
+    const refresh = () => void refreshBookWords().catch((error) => console.warn("[ND] 本书词典读取失败", error));
+    if (this.bookDictionaryRef) this.app.workspace.offref(this.bookDictionaryRef);
+    if (bookId) this.bookDictionaryRef = this.app.workspace.on("nd-book-dictionary-changed", (id) => { if (id === bookId) refresh(); });
+
     for (let index = 0; index < highlights.length; index += 1) {
       const highlight = highlights[index];
       const row = list.createDiv({ cls: "ndw-highlight-row" });
       const main = row.createDiv({ cls: "ndw-hl-main ndw-hl-clickable" });
-      main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
+      const textEl = main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
+      if (bookId) bookRows.push({ textEl, text: highlight.text });
       const footer = main.createDiv({ cls: "ndw-hl-foot" });
       footer.createSpan({ cls: "ndw-chapter", text: highlight.chapter || "未分章" });
       __ndw_showSmearCount(footer, __ndw_smearCountKey(note, highlight));
@@ -20146,6 +21355,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       this.highlightRows.push({ key, row, index });
       smear.addEventListener("click", () => this.openSmear(note, highlight));
     }
+    if (bookId) refresh();
     const target = this.highlightRows.find(({ key }) => key === bookmark?.lastHighlightKey);
     if (target) {
       this.appliedBookmark = bookmark;
@@ -25036,10 +26246,12 @@ function __ndw_openManualWord(app, word, anchor) {
   if (!word) return;
   __ndwManualOpenedAt = Date.now();
   void (async () => {
+    const note = __ndw_bookForAnchor(app, anchor);
+    if (note && await __ndw_openBookWord(app, note, word, anchor)) return;
     const entry = await window.__ndwLookupIndexedDefinition?.(word);
     if (entry) __ndw_showDictionaryPopover(app, entry, anchor);
     else new __ndw_obsidian.Notice(`词典中没有找到“${word}”。`);
-  })();
+  })().catch(__ndw_bookNotice);
 }
 
 const __ndwPopoverPanes = new WeakMap();
@@ -25164,7 +26376,7 @@ function __ndw_suppressAfterDismiss(event) {
   if (Date.now() > __ndwDismissGuardUntil) return;
   const target = event.target;
   if (!(target instanceof Element)) return;
-  if (target.closest(".definition-popover, .ndw-manual-link, .def-decoration, .def-link-decoration")) return;
+  if (target.closest(".definition-popover, .ndw-manual-link, .ndw-book-term, .def-decoration, .def-link-decoration")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   __ndw_blurEditorAfterPopover();
@@ -25186,7 +26398,7 @@ function __ndw_closePopoverOutside(event) {
     }
     return;
   }
-  if (target.closest(".ndw-manual-link") || target.closest(".def-decoration, .def-link-decoration")) return;
+  if (target.closest(".ndw-manual-link, .ndw-book-term, .def-decoration, .def-link-decoration")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   __ndwDismissGuardUntil = Date.now() + 900;
@@ -26974,6 +28186,15 @@ async function __ndw_openDictionaryProtocol(app, params) {
     this.registerDomEvent(document, "mousedown", (event) => {
       __ndw_closePopoverOutside(event);
     }, true);
+    this.registerDomEvent(document, "click", (event) => {
+      const term = event.target?.closest?.(".ndw-book-term[data-ndw-book-word]");
+      if (!term) return;
+      const selection = term.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      __ndw_openManualWord(this.app, term.dataset.ndwBookWord, term);
+    }, true);
     this.registerDomEvent(document, "pointerup", (event) => __ndw_suppressAfterDismiss(event), true);
     this.registerDomEvent(document, "mouseup", (event) => __ndw_suppressAfterDismiss(event), true);
     this.registerDomEvent(document, "touchend", (event) => __ndw_suppressAfterDismiss(event), { capture: true, passive: false });
@@ -27062,6 +28283,7 @@ async function __ndw_openDictionaryProtocol(app, params) {
     });
     void __ndw_loadCardState(this.app);
     this.passageDeck = new __NdwPassageDeck(this.app);
+    __ndw_registerBookDictionary(this);
     if (globalThis.__ndwManualLinkExtension) this.registerEditorExtension(globalThis.__ndwManualLinkExtension);
     this.registerView("ndw-weread-view", (leaf) => new __NdwWeReadView(leaf, this));
     this.registerView("ndw-all-terms", (leaf) => new __NdwAllTermsView(leaf, this));
