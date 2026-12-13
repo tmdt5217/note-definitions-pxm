@@ -20389,8 +20389,10 @@ function __ndw_mountBookMentions(app, note, entry, parent, beforeJump, pageSize 
           });
           list = section.createDiv({ cls: "ndw-book-mentions-list" });
         }
-        __ndw_bookAction(list, __ndw_bookSearchSnippet(item, item.phrase), () =>
-          __ndw_jumpToBookMention(app, item, beforeJump)).addClass("ndw-book-mention");
+        const button = __ndw_bookAction(list, "", () => __ndw_jumpToBookMention(app, item, beforeJump));
+        button.addClass("ndw-book-mention");
+        __ndw_renderBookSearchText(button.createSpan({ cls: "ndw-book-search-text" }),
+          __ndw_bookSearchSnippet(item, item.phrase), [entry]);
       }
       if (rendered < matches.length) {
         __ndw_bookAction(section, `显示更多（剩余 ${matches.length - rendered} 处）`, append).addClass("ndw-book-mentions-more");
@@ -21270,6 +21272,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const highlights = __ndw_parseHighlights(content);
     this.currentNote = note;
     this.currentHighlights = highlights;
+    if (highlights.length) header.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条高亮` });
     const readingBody = this.contentEl.createDiv({ cls: "ndw-book-reading-body" });
     this.unmountBookSearch = __ndw_mountBookSearch(this, note, readingBody, topActions);
     if (!highlights.length) {
@@ -21279,10 +21282,6 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     void __ndw_loadSmearCounts(this.app);
     await __ndw_loadHighlightFavorites(this.app);
     if (renderToken !== this.renderToken) return;
-    const head = readingBody.createDiv({ cls: "ndw-highlight-head" });
-    head.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条高亮` });
-    head.createDiv({ cls: "ndw-hint", text: "点每条右侧“涂抹”，选词后加入 ND。" });
-
     const list = readingBody.createDiv({ cls: "ndw-reading-highlights" });
     const bookRows = [];
     let displayedBookTerms = "";

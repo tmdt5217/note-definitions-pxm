@@ -1653,6 +1653,11 @@ a.nd-rendered-external-note-link:hover {
 .ndw-note-info { flex: 1; min-width: 0; }
 .ndw-note-info h2 { margin: 0 0 4px; }
 .ndw-note-author { margin: 0 0 4px; color: var(--text-muted); }
+.ndw-note-head > .ndw-highlight-count {
+  align-self: flex-end;
+  font-weight: 600;
+  white-space: nowrap;
+}
 @media (max-width: 640px) {
   .ndw-weread-view { padding: 14px 14px 80px; }
   .ndw-book-list { grid-template-columns: 1fr; }
@@ -1719,8 +1724,6 @@ a.nd-rendered-external-note-link:hover {
 }
 
 /* Highlight list without checkboxes */
-.ndw-highlight-head { padding: 6px 0 10px; }
-.ndw-highlight-count { font-weight: 600; margin-bottom: 2px; }
 .ndw-highlight-row { padding-left: 0; }
 
 .ndw-last { outline: none !important; }
@@ -4578,6 +4581,7 @@ button.ndw-book-term {
   box-shadow: none;
   background: var(--background-secondary);
   font-size: inherit;
+  font-weight: var(--font-normal, 400);
 }
 
 .ndw-book-mentions-list > button.ndw-book-mention:hover {
