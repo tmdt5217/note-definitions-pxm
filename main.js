@@ -17374,6 +17374,42 @@ function __ndw_parseHighlights(content) {
   return out;
 }
 
+function __ndw_originalUrl(item) {
+  if (!item) return "";
+  // Old favorites retain the exact selection coordinates in their key.
+  let url = item.url;
+  if (!url && typeof item.key === "string") {
+    const fields = item.key.split("\u0000", 2)[1]?.split(":");
+    if (fields?.length !== 4) return "";
+    const [bookId, chapterUid, rangeStart, rangeEnd] = fields;
+    url = "weread://bestbookmark?" + new URLSearchParams({ bookId, chapterUid, rangeStart, rangeEnd });
+  }
+  if (typeof url !== "string" || !url.startsWith("weread://bestbookmark?") || /[\s<>#]/u.test(url)) return "";
+  const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  if (!params.get("bookId") || !params.get("chapterUid")) return "";
+  const start = params.get("rangeStart"), end = params.get("rangeEnd");
+  return /^\d+$/u.test(start) && /^\d+$/u.test(end) && Number(end) >= Number(start) ? url : "";
+}
+
+function __ndw_originalLink(parent, item, label, cls) {
+  const href = __ndw_originalUrl(item);
+  if (!href) return parent.createSpan({ cls, text: label });
+  const link = parent.createEl("a", {
+    cls: cls + " ndw-original-link", text: label + " ↗",
+    attr: { href, target: "_blank", rel: "noopener noreferrer", title: "打开微信读书原文", "aria-label": label + "，打开微信读书原文" }
+  });
+  link.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!__ndw_obsidian.Platform.isDesktopApp || typeof require !== "function") return;
+    let shell;
+    try { shell = require("electron").shell; } catch { return; }
+    if (!shell?.openExternal) return;
+    event.preventDefault();
+    void shell.openExternal(href).catch(() => new __ndw_obsidian.Notice("无法打开原文，请确认已安装微信读书。"));
+  });
+  return link;
+}
+
 function __ndw_scanNotes(app) {
   const notes = [];
   for (const file of app.vault.getMarkdownFiles()) {
@@ -20304,7 +20340,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
         void view?.locateHighlight?.(this.note, this.index, returnState);
       });
     }
-    this.cardEl.createDiv({ cls: "ndw-wr-card-meta", text: highlight.chapter || "未分章" });
+    __ndw_originalLink(this.cardEl.createDiv({ cls: "ndw-wr-card-meta" }), highlight, highlight.chapter || "原文", "ndw-card-chapter");
     __ndw_showSmearCount(this.cardEl, __ndw_smearCountKey(this.note, highlight));
     if (highlight.source) this.cardEl.createDiv({ cls: "ndw-wr-card-source", text: highlight.source });
   }
@@ -20325,6 +20361,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
       key,
       text: highlight.text,
       chapter: highlight.chapter || "未分章",
+      url: highlight.url,
       source: highlight.source || "",
       notePath: this.note.file.path,
       title: String(this.note.frontmatter.title || this.note.file.basename),
@@ -20418,10 +20455,7 @@ class __NdwWeReadFavoritesModal extends __ndw_obsidian.Modal {
     main.createDiv({ cls: "ndw-wr-fav-text", text: favorite.text || "" });
     const footer = main.createDiv({ cls: "ndw-wr-fav-footer" });
     const favTitle = String(favorite.title || "未知书籍").replace(/^《(.*)》$/u, "$1");
-    footer.createSpan({
-      cls: "ndw-wr-fav-source",
-      text: `《${favTitle}》 · ${favorite.chapter || "未分章"}`
-    });
+    __ndw_originalLink(footer, favorite, `《${favTitle}》 · ${favorite.chapter || "未分章"}`, "ndw-wr-fav-source");
     const remove = row.createEl("button", {
       cls: "ndw-hl-card-star is-starred",
       attr: { "aria-label": "取消收藏", title: "取消收藏" }
@@ -20558,11 +20592,13 @@ function __ndw_appendBookSearchResults(list, note, matches, entries, isCurrent, 
     const end = Math.min(rendered + 40, matches.length);
     for (; rendered < end; rendered++) {
       const item = matches[rendered];
-      const button = __ndw_bookAction(list, "", () => openItem(item));
+      const host = __ndw_originalUrl(item.highlight) ? list.createDiv({ cls: "ndw-original-result" }) : list;
+      const button = __ndw_bookAction(host, "", () => openItem(item));
       button.addClass("ndw-book-search-result");
       __ndw_renderBookSearchText(button.createSpan({ cls: "ndw-book-search-text" }), item.text, entries, query);
       const caption = [item.highlight ? "高亮" : "笔记", item.file.path !== note?.file.path ? (item.bookTitle || item.file.basename) : "", item.chapter];
       button.createSpan({ cls: "ndw-book-search-caption", text: caption.filter(Boolean).join(" · ") });
+      if (host !== list) __ndw_originalLink(host, item.highlight, "原文", "ndw-search-original");
     }
     if (rendered < matches.length) {
       more = __ndw_bookAction(list, `显示更多（剩余 ${matches.length - rendered} 条）`, append);
@@ -21652,7 +21688,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       const textEl = main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
       if (bookId) bookRows.push({ textEl, text: highlight.text });
       const footer = main.createDiv({ cls: "ndw-hl-foot" });
-      footer.createSpan({ cls: "ndw-chapter", text: highlight.chapter || "未分章" });
+      __ndw_originalLink(footer, highlight, highlight.chapter || "原文", "ndw-chapter");
       __ndw_showSmearCount(footer, __ndw_smearCountKey(note, highlight));
       main.addEventListener("pointerdown", () => {
         const selection = window.getSelection();
@@ -21681,6 +21717,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
           key: favoriteKey,
           text: highlight.text,
           chapter: highlight.chapter || "未分章",
+          url: highlight.url,
           source: highlight.source || "",
           notePath: note.file.path,
           title: String(note.frontmatter.title || note.file.basename),
@@ -25634,8 +25671,8 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     for (let index = 0; index < highlights.length; index += 1) {
       const highlight = highlights[index];
       const row = new __ndw_obsidian.Setting(this.bodyEl)
-        .setName(highlight.chapter || "未分章")
         .setDesc(highlight.text.length > 220 ? `${highlight.text.slice(0, 220)}…` : highlight.text);
+      __ndw_originalLink(row.nameEl, highlight, highlight.chapter || "原文", "ndw-chapter");
       __ndw_showSmearCount(row.descEl, __ndw_smearCountKey(note, highlight));
       const checkbox = row.controlEl.createEl("input", { type: "checkbox" });
       const key = __ndw_highlightKey(highlight);

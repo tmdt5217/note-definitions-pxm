@@ -4668,7 +4668,22 @@ button.ndw-book-term {
   margin-block-start: var(--size-4-2);
 }
 
-.ndw-book-search-items > .ndw-book-search-result {
+.ndw-original-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+a.ndw-original-link {
+  color: var(--text-accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+a.ndw-original-link:hover { text-decoration: underline; }
+.ndw-search-original { font-size: var(--font-ui-small); white-space: nowrap; }
+.ndw-book-search-items > .ndw-book-search-result,
+.ndw-original-result > .ndw-book-search-result {
   display: grid;
   justify-content: stretch;
   gap: var(--size-2-1);
