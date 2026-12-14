@@ -1611,19 +1611,44 @@ a.nd-rendered-external-note-link:hover {
 /* WeRead -> ND entry (appended patch) */
 .ndw-modal { width: min(760px, 94vw); }
 .ndw-hint { color: var(--text-muted); font-size: var(--font-ui-smaller); }
-.ndw-source-card { padding: 2px 0 6px; border-bottom: 1px solid var(--background-modifier-border); margin-bottom: 8px; }
-.ndw-source { margin: 0 0 4px; font-weight: 600; }
 .ndw-body, .ndw-list { max-height: 56vh; overflow: auto; }
 .ndw-units { display: flex; flex-wrap: wrap; gap: 2px; padding: 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); user-select: none; touch-action: none; max-height: 28vh; overflow: auto; background: var(--background-primary); }
 .ndw-unit { padding: 1px 3px; min-width: 16px; min-height: 25px; border: 0; background: transparent; color: var(--text-normal); font: inherit; line-height: 1.5; cursor: crosshair; border-radius: 3px; }
+body:not(.is-mobile) .ndw-smear-modal .ndw-units button.ndw-unit {
+  height: calc(var(--input-height, 32px) - 3px);
+  line-height: 1.3;
+}
 .ndw-unit:hover { background: var(--background-modifier-hover); }
 .ndw-unit.is-selected { background: var(--interactive-accent); color: var(--text-on-accent); }
 .ndw-gap { min-width: 8px; }
+.ndw-smear-action-row { position: relative; container-type: inline-size; }
+.ndw-cloze-sequence { display: none; }
+.ndw-cloze-mode .ndw-cloze-sequence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ndw-cloze-sequence input[type="checkbox"] { margin: 0; flex: none; }
+.ndw-smear-modal .ndw-cloze-sequence input[type="checkbox"]:not(:checked) { background-color: #fff !important; }
+@container (max-width: 30rem) {
+  .ndw-cloze-mode .ndw-cloze-sequence {
+    position: static;
+    transform: none;
+    justify-content: flex-end;
+    min-height: 32px;
+  }
+}
 .ndw-selection-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; margin: 8px 0; padding: 8px 0; }
 .ndw-selection-actions[hidden] { display: flex; visibility: hidden; pointer-events: none; }
 .ndw-selection-actions button { background: var(--interactive-accent); color: var(--text-on-accent); border: 0; border-radius: var(--radius-s); padding: 5px 10px; }
 .ndw-selection-actions button:hover { background: var(--interactive-accent-hover); }
-.ndw-selected { margin: 4px 0 2px; min-height: 20px; color: var(--text-accent); font-size: var(--font-ui-smaller); }
 .ndw-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
 /* WeRead tab + encyclopedia entry */
@@ -1686,7 +1711,18 @@ a.nd-rendered-external-note-link:hover {
 .ndw-weread-smear-count { display: block; color: var(--text-accent); font-size: var(--font-ui-smaller); }
 .ndw-weread-smear-count[hidden] { display: none; }
 .ndw-hl-foot .ndw-weread-smear-count { order: -1; margin-inline-end: 8px; }
-.ndw-smear-modal .ndw-weread-smear-count { margin-top: 4px; }
+.ndw-smear-modal .ndw-actions { align-items: center; flex-wrap: nowrap; }
+.ndw-smear-modal .ndw-actions > .ndw-weread-smear-count {
+  margin-inline-end: auto;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.ndw-smear-modal .ndw-actions > button { flex: none; margin: 0; white-space: nowrap; }
+@media (max-width: 480px) {
+  .ndw-smear-modal .ndw-actions { gap: 5px; }
+  .ndw-smear-modal .ndw-actions > button { padding-inline: 7px; min-width: 0; }
+}
 .ndw-chapter { color: var(--text-faint); font-size: var(--font-ui-smaller); font-weight: 400; text-align: right; }
 .ndw-smear-btn { position: absolute; top: 10px; right: 0; padding: 4px 10px; color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; }
 
@@ -1712,49 +1748,45 @@ a.nd-rendered-external-note-link:hover {
   align-items: center;
 }
 .ndw-book-scope-options { gap: 16px; }
-.ndw-book-scope-options label { gap: 6px; white-space: nowrap; cursor: pointer; }
-.ndw-book-scope-options input[type="radio"] { margin: 0; accent-color: var(--interactive-accent); }
-.ndw-book-scope-indicator { display: none; }
-
-.is-mobile .ndw-book-scope-options label { position: relative; }
-.is-mobile .ndw-book-scope-options input[type="radio"] {
+.ndw-book-scope-options label {
+  position: relative;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ndw-book-scope-options input[type="radio"] {
   position: absolute;
+  margin: 0;
   opacity: 0;
   pointer-events: none;
 }
-.is-mobile .ndw-book-scope-indicator {
-  display: grid;
-  place-items: center;
+/* Draw the ring and its center in a single box, independent of native radio offsets. */
+.ndw-book-scope-options .ndw-book-scope-indicator {
+  display: block;
   flex: none;
   box-sizing: border-box;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
   border: 1px solid var(--checkbox-border-color, var(--text-muted));
   border-radius: 50%;
   background: var(--background-primary);
 }
-.is-mobile .ndw-book-scope-options input[type="radio"]:checked + .ndw-book-scope-indicator {
-  border-color: var(--interactive-accent);
+.ndw-book-scope-options input[type="radio"]:checked + .ndw-book-scope-indicator {
+  border: 0;
+  background: radial-gradient(circle at center, #fff 0 34%, var(--interactive-accent) 37%);
 }
-.is-mobile .ndw-book-scope-options input[type="radio"]:checked + .ndw-book-scope-indicator::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--interactive-accent);
+.is-mobile .ndw-book-scope-options .ndw-book-scope-indicator {
+  width: 18px;
+  height: 18px;
 }
-.is-mobile .ndw-book-scope-options input[type="radio"]:focus-visible + .ndw-book-scope-indicator {
+.ndw-book-scope-options input[type="radio"]:focus-visible + .ndw-book-scope-indicator {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 2px;
 }
 
 /* Keep smear modal actions reachable on shorter screens */
 .ndw-modal .modal-content { max-height: calc(90vh - 96px); overflow-y: auto; scrollbar-gutter: stable; }
-
-/* Larger full-width definition editor */
-.ndw-definition-setting { flex-direction: column; align-items: stretch; gap: 6px; }
-.ndw-definition-setting .setting-item-control { width: 100%; }
-.ndw-definition-setting textarea { width: 100%; min-height: 240px; resize: vertical; }
 
 /* Wider word + alias inputs */
 .ndw-wide-setting .setting-item-info { flex: 0 0 34%; }
@@ -2529,6 +2561,7 @@ body.is-mobile .ndw-ency-delete {
 }
 
 /* Markdown preview inside card list */
+.ndw-card-def.ndw-cloze-preview { margin-top: 0; padding-inline-end: 32px; }
 .ndw-card-def { max-height: 8.5em; overflow: hidden; }
 .ndw-card-def > :first-child { margin-top: 0; }
 .ndw-card-def > :last-child { margin-bottom: 0; }
@@ -3341,17 +3374,6 @@ body.is-mobile .ndw-ency-delete {
   border: 0 !important;
 }
 
-/* Place the citation button beside the definition heading. */
-.ndw-definition-setting { position: relative; }
-.ndw-definition-setting .setting-item-info { padding-inline-end: 110px; }
-.ndw-definition-setting .nd-definition-insert-citation {
-  position: absolute;
-  top: 12px;
-  inset-inline-end: 0;
-  margin: 0;
-  white-space: nowrap;
-}
-
 /* Smear inputs: focus changes border color, never thickness/ring */
 .ndw-smear-modal .modal-title:has(.ndw-smear-type) {
   display: flex;
@@ -3360,35 +3382,90 @@ body.is-mobile .ndw-ency-delete {
   gap: 6px 18px;
   padding-inline-end: 32px;
 }
-.ndw-smear-type {
+.ndw-smear-type.ndw-book-scope-options {
   display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   max-width: 100%;
-  padding: 2px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  background: var(--background-secondary);
-}
-.ndw-smear-type > button {
-  padding: 3px 9px;
-  border: 0;
-  border-radius: var(--radius-s);
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
   font-size: var(--font-ui-small);
-  white-space: nowrap;
+  font-weight: normal;
+  white-space: normal;
 }
-.ndw-smear-type > button:hover { background: var(--background-modifier-hover); }
-.ndw-smear-type > button[aria-pressed="true"] {
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
+.ndw-smear-type label { min-height: 32px; }
+.is-mobile .ndw-smear-modal .modal-title:has(.ndw-smear-type) {
+  flex-direction: column;
+  padding-inline: 0;
+  overflow: visible;
+  height: auto;
 }
-.ndw-smear-type > button:focus-visible {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: 1px;
+.is-mobile .ndw-smear-type.ndw-book-scope-options {
+  justify-content: center;
+  gap: 2px 9px;
+  font-size: 13px;
 }
+.is-mobile .ndw-smear-type.ndw-book-scope-options label { gap: 3px; }
+.ndw-smear-modal.ndw-cloze-mode .ndw-wide-setting,
+.ndw-smear-modal.ndw-cloze-mode .ndw-selection-actions .ndw-field-action {
+  display: none !important;
+}
+.ndw-cloze-mode .ndw-selection-actions .ndw-clear-selection[hidden] { display: none !important; }
+body:not(.is-mobile) .ndw-smear-modal.ndw-cloze-mode .ndw-units button.ndw-unit {
+  height: calc(var(--input-height, 32px) - 5px);
+}
+body.is-mobile .ndw-cloze-mode .ndw-units button.ndw-unit {
+  height: calc(1.7em - 2px) !important;
+  min-height: calc(1.7em - 2px) !important;
+  max-height: calc(1.7em - 2px) !important;
+}
+.ndw-cloze-mode .ndw-unit.ndw-blanked {
+  position: relative;
+  overflow: hidden;
+}
+.ndw-cloze-mode .ndw-units .ndw-unit.ndw-blanked:not(.is-selected),
+.ndw-cloze-mode .nd-definition-markdown-editor .ndw-cloze-answer,
+.ndw-cloze-mode .nd-definition-markdown-editor .ndw-cloze-answer * {
+  color: #888 !important;
+  -webkit-text-fill-color: #888 !important;
+}
+.ndw-cloze-mode .ndw-unit.ndw-blanked::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  left: 3px;
+  right: 3px;
+  bottom: 2px;
+  border-bottom: 2px solid #000;
+}
+.ndw-cloze-mode .nd-definition-markdown-editor .ndw-cloze-answer {
+  border-bottom: 1.5px solid #000;
+  padding-inline: .22em;
+}
+.ndw-term-detail-modal .modal-title.ndw-cloze-toolbar {
+  display: block;
+  min-height: 1.4em;
+}
+.ndw-rendered-markdown .ndw-cloze-solution {
+  text-decoration: underline solid currentColor;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.18em;
+  text-decoration-skip-ink: none;
+}
+.ndw-rendered-markdown .ndw-cloze-blank {
+  display: inline-block;
+  width: 4em;
+  height: 1em;
+  vertical-align: -0.08em;
+  border-bottom: 1px solid currentColor;
+}
+:is(.ndw-review-def, .ndw-term-detail-def) .ndw-cloze-blank { cursor: pointer; }
+
+.ndw-smear-modal .nd-definition-markdown-editor {
+  padding-top: 4px;
+}
+.ndw-smear-modal textarea.edit-modal-textarea {
+  padding-top: 10px !important;
+}
+
 .ndw-smear-modal input[type="text"],
 .ndw-smear-modal input[type="search"],
 .ndw-smear-modal textarea {
@@ -4632,4 +4709,18 @@ button.ndw-book-term {
 
 .ndw-book-mentions-more {
   margin-top: var(--size-4-2);
+}
+
+/* Keep the smear dialog and its child dialogs inside the originating pane. */
+body .modal.ndw-pane-modal.ndw-smear-pane {
+  box-sizing: border-box;
+  bottom: auto !important;
+  right: auto !important;
+  min-height: 0 !important;
+  height: auto !important;
+  overflow: hidden;
+}
+.modal.ndw-smear-pane .modal-content {
+  min-height: 0;
+  overflow-y: auto;
 }

@@ -4769,7 +4769,30 @@ ${conflictLines}
         }
       }, { decorations: (plugin) => plugin.decorations });
     }
-    function createDefinitionMarkdownEditor(app, parentEl, initialValue, sourcePath) {
+    function smearClozeExtension(cloze) {
+      const hide = import_view3.Decoration.replace({});
+      const answer = import_view3.Decoration.mark({ class: "ndw-cloze-answer" });
+      return import_view3.ViewPlugin.fromClass(class {
+        constructor(view) { this.build(view.state.doc); }
+        update(update) {
+          if (update.docChanged || this.active !== cloze.active()) this.build(update.state.doc);
+        }
+        build(doc) {
+          this.active = cloze.active();
+          const ranges = [];
+          if (this.active) {
+            const text = doc.toString();
+            for (const match of text.matchAll(cloze.pattern)) {
+              const from = match.index, end = from + match[0].length;
+              ranges.push(hide.range(from, from + 1), answer.range(from + 1, end - 1), hide.range(end - 1, end));
+            }
+            queueMicrotask(cloze.refresh);
+          }
+          this.decorations = import_view3.Decoration.set(ranges, true);
+        }
+      }, { decorations: plugin => plugin.decorations });
+    }
+    function createDefinitionMarkdownEditor(app, parentEl, initialValue, sourcePath, cloze = null) {
       const container = parentEl.createDiv({ cls: "nd-definition-markdown-editor" });
       const createFallback = () => {
         container.empty();
@@ -4840,6 +4863,7 @@ ${conflictLines}
         const getEditor = () => embed.editMode && (embed.editMode.editor || embed.editMode.cmEditor) || embed.editor || null;
         const externalVault = app.plugins?.plugins?.["external-vault"];
         const externalLinkExtension = externalVault?.externalTargetForLink && definitionEditorExternalLinkExtension(app, externalVault, sourcePath || "");
+        const extensions = [externalLinkExtension, cloze && smearClozeExtension(cloze)].filter(Boolean);
         let decoratedView;
         let pressedLink = null;
         const linkPointerDown = (event) => {
@@ -4956,8 +4980,8 @@ ${conflictLines}
             embed.setViewData(initialValue || "", false);
           }
           const view = editor?.cm;
-          if (externalLinkExtension && view?.dispatch && view !== decoratedView) {
-            view.dispatch({ effects: import_state4.StateEffect.appendConfig.of(externalLinkExtension) });
+          if (extensions.length && view?.dispatch && view !== decoratedView) {
+            view.dispatch({ effects: import_state4.StateEffect.appendConfig.of(extensions) });
             decoratedView = view;
           }
         };
@@ -8889,10 +8913,10 @@ async function searchRelatedPassageCards(app, query, currentId) {
     relatedTermMatchRank(normalized, card.prompt, card.remarks, ...(card.aliases || []), card.body) < Infinity)
     .sort((a, b) => relatedTermMatchRank(normalized, a.prompt) - relatedTermMatchRank(normalized, b.prompt) || b.createdAt - a.createdAt)
     .slice(0, 5).map((card) => ({
-      label: card.prompt,
+      label: __ndw_passageTitle(card),
       detail: card.sourcePath || card.sourceTitle,
       source: "passage",
-      value: relatedTermMarkdownLink(card.prompt, `obsidian://${RELATED_PASSAGE_PROTOCOL}?id=${encodeURIComponent(card.id)}`)
+      value: relatedTermMarkdownLink(__ndw_passageTitle(card), `obsidian://${RELATED_PASSAGE_PROTOCOL}?id=${encodeURIComponent(card.id)}`)
     }));
 }
 
@@ -10561,8 +10585,9 @@ function createObsidianCitationEditor(editor, beforeChange = () => {
   };
 }
 var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
-  constructor(app, sources, commit, bookId = "") {
+  constructor(app, sources, commit, bookId = "", ownerLeaf = null) {
     super(app);
+    this.ownerLeaf = ownerLeaf;
     this.sources = sources;
     this.commit = commit;
     this.bookId = bookId;
@@ -10571,6 +10596,7 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
   onOpen() {
     this.setTitle("\u63D2\u5165\u5F15\u6587");
     this.modalEl.addClass("nd-citation-source-modal");
+    if (this.ownerLeaf) this.pane = __ndw_smearPane(this, this.ownerLeaf, 440);
     const input = this.contentEl.createEl("textarea", {
       cls: "nd-citation-source-input",
       attr: { rows: "1", wrap: "soft", "aria-label": "\u5F15\u7528\u6765\u6E90", placeholder: "\u586B\u5199\u4F5C\u8005\u3001\u6587\u732E\u6216\u539F\u6587\u94FE\u63A5" }
@@ -10680,6 +10706,7 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
     input.focus();
   }
   onClose() {
+    this.pane?.cleanup();
     var _a;
     (_a = this.cleanup) == null ? void 0 : _a.call(this);
     this.cleanup = void 0;
@@ -18061,8 +18088,9 @@ function __ndw_renderDefinitionPreview(app, el, definition, sourcePath, componen
 }
 
 class __NdwConflictModal extends __ndw_obsidian.Modal {
-  constructor(plugin, existing, payload, onResolved, bookId = "") {
+  constructor(plugin, existing, payload, onResolved, bookId = "", ownerLeaf = null) {
     super(plugin.app);
+    this.ownerLeaf = ownerLeaf;
     this.plugin = plugin;
     this.existing = existing;
     this.payload = payload;
@@ -18075,7 +18103,12 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
     return "追加至已有词条";
   }
 
+  onClose() {
+    this.pane?.cleanup();
+  }
+
   onOpen() {
+    if (this.ownerLeaf) this.pane = __ndw_smearPane(this, this.ownerLeaf, 760);
     this.titleEl.setText("同名词条");
     this.modalEl.addClass("ndw-modal");
     const message = this.contentEl.createEl("p");
@@ -19157,6 +19190,73 @@ function __ndw_registerBookDictionary(plugin) {
   });
 }
 
+// Cloze markup is interpreted only on cards explicitly saved as cloze.
+const __ndw_clozePattern = /⟦([^⟦⟧]+)⟧/gu;
+function __ndw_clozeText(text, reveal = false) {
+  return text.replace(__ndw_clozePattern, reveal ? "$1" : "＿＿＿＿");
+}
+function __ndw_validCloze(text) {
+  const rest = text.replace(__ndw_clozePattern, (all, answer) => answer.trim() ? "" : all);
+  return rest !== text && !/[⟦⟧]/u.test(rest);
+}
+
+// Work in source offsets, so repeated words are independently selectable.
+function __ndw_blankMap(body, units) {
+  const source = units.join("");
+  const plain = __ndw_clozeText(body, true);
+  const start = plain.indexOf(source);
+  if (!source || start < 0 || (!plain.startsWith(source) && plain.indexOf(source, start + 1) >= 0))
+    return null;
+  const ranges = [];
+  let removed = 0;
+  for (const match of body.matchAll(__ndw_clozePattern)) {
+    const from = match.index - removed;
+    ranges.push([from, from + match[1].length]);
+    removed += 2;
+  }
+  return { start, plain, ranges };
+}
+
+function __ndw_markBlanks(body, units, selected) {
+  const map = __ndw_blankMap(body, units);
+  if (!map) throw new Error("正文已改动，请先还原原文再涂抹。");
+  const { start, plain, ranges } = map;
+  const existing = ranges.length;
+  let offset = start, run = null;
+  for (let i = 0; i < units.length; i++) {
+    const end = offset + units[i].length;
+    if (selected.has(i)) {
+      if (!run) ranges.push(run = [offset, end]);
+      run[1] = end;
+    } else run = null;
+    offset = end;
+  }
+  // Only one contiguous selection exactly matching a whole blank removes it.
+  if (ranges.length === existing + 1) {
+    const [a,b] = ranges[existing];
+    const index = ranges.findIndex(([from,to]) => from === a && to === b);
+    if (index < existing) {
+      const left = a + index * 2;
+      return body.slice(0,left) + plain.slice(a,b) + body.slice(left + b - a + 2);
+    }
+  }
+  const merged = [];
+  for (let [a,b] of ranges.sort((x,y) => x[0]-y[0])) {
+    while (a < b && /\s/u.test(plain[a])) a++;
+    while (b > a && /\s/u.test(plain[b-1])) b--;
+    if (a === b) continue;
+    const last = merged[merged.length-1];
+    if (last && a < last[1]) last[1] = Math.max(b,last[1]);
+    else merged.push([a,b]);
+  }
+  let result = "", cursor = 0;
+  for (const [a,b] of merged) {
+    result += plain.slice(cursor,a) + "⟦" + plain.slice(a,b) + "⟧";
+    cursor = b;
+  }
+  return result + plain.slice(cursor);
+}
+
 class __NdwSmearModal extends __ndw_obsidian.Modal {
   constructor(plugin, note, highlight, onDone, passage = null) {
     super(plugin.app);
@@ -19164,6 +19264,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.note = note;
     this.highlight = highlight;
     this.onDone = onDone;
+    this.ownerLeaf = plugin.app.workspace?.activeLeaf;
     this.initialPassage = passage;
     this.passage = passage;
     this.bookId = __ndw_bookId(note.frontmatter, highlight);
@@ -19207,22 +19308,17 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     // Footnote Shortcut routes ND forms to their own citation command and skips note cleanup.
     this.contentEl.addClass("nd-definition-form");
     if (!passage?.id) {
-      const modes = this.titleEl.createSpan({ cls: "ndw-smear-type", attr: { role: "group", "aria-label": "形成方式" } });
-      this.modeButtons = [false, true].map((asPassage) => {
-        const button = modes.createEl("button", {
-          text: asPassage ? "形成段落卡片" : "形成词条",
-          attr: { type: "button", "aria-pressed": String(asPassage === Boolean(passage)) }
-        });
-        button.addEventListener("click", () => this.switchSmearType(asPassage));
-        return button;
-      });
+      const modes = this.titleEl.createSpan({ cls: "ndw-smear-type ndw-book-scope-options", attr: { role: "radiogroup", "aria-label": "形成方式" } });
+      const name = "ndw-mode-" + Math.random().toString(36).slice(2);
+      for (const [value,text] of [["term","形成词条"],["passage","形成段落卡片"],["cloze","形成填空"]]) {
+        const label = modes.createEl("label");
+        const radio = label.createEl("input", { attr: { type: "radio", name, value } });
+        label.createSpan({ cls: "ndw-book-scope-indicator", attr: { "aria-hidden": "true" } });
+        label.createSpan({ text });
+        radio.checked = value === (passage ? "passage" : "term");
+        radio.addEventListener("change", () => { if (radio.checked) this.switchSmearType(value); });
+      }
     }
-    const sourceCard = this.contentEl.createDiv({ cls: "ndw-source-card" });
-    sourceCard.createDiv({ cls: "ndw-source", text: this.source });
-    if (this.smearCountKey) __ndw_showSmearCount(sourceCard, this.smearCountKey, true);
-    this.smearHint = sourceCard.createDiv({
-      cls: "ndw-hint"
-    });
     this.unitsEl = this.contentEl.createDiv({
       cls: "ndw-units",
       attr: { role: "group", "aria-label": `涂抹选择${this.termLabel}` }
@@ -19264,17 +19360,23 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     document.addEventListener("pointerup", this._finishDrag);
     document.addEventListener("pointercancel", this._finishDrag);
 
-    this.selectionBar = this.contentEl.createDiv({ cls: "ndw-selection-actions" });
+    const actionRow = this.contentEl.createDiv({ cls: "ndw-smear-action-row" });
+    this.selectionBar = actionRow.createDiv({ cls: "ndw-selection-actions" });
     const asTerm = this.asTermButton = this.selectionBar.createEl("button", { text: `→${this.termLabel}`, cls: "mod-cta" });
     asTerm.addEventListener("click", () => this.applySelection("term"));
     const asAlias = this.asAliasButton = this.selectionBar.createEl("button");
+    asTerm.addClass("ndw-field-action");
+    asAlias.addClass("ndw-field-action");
     asAlias.addEventListener("click", () => this.applySelection("alias"));
-    const asDefinition = this.selectionBar.createEl("button", { text: "→定义" });
+    const asDefinition = this.asDefinitionButton = this.selectionBar.createEl("button", { text: this.definitionActionLabel });
     asDefinition.addEventListener("click", () => this.applySelection("definition"));
-    const clear = this.selectionBar.createEl("button", { text: "取消选择", cls: "ndw-clear-selection" });
+    const clear = this.clearSelectionButton = this.selectionBar.createEl("button", { text: "取消选择", cls: "ndw-clear-selection" });
     clear.addEventListener("click", () => this.clearSelection());
     this.selectionBar.hidden = true;
-    this.selectedEl = this.contentEl.createDiv({ cls: "ndw-selected", text: "未选择" });
+    const sequence = actionRow.createEl("label", { cls: "ndw-cloze-sequence" });
+    this.sequenceInput = sequence.createEl("input", { attr: { type: "checkbox" } });
+    this.sequenceInput.checked = !!passage?.clozeSequential;
+    sequence.createSpan({ text: "挖空先后出现" });
 
     const termSetting = this.termSetting = new __ndw_obsidian.Setting(this.contentEl)
       .setName(this.termLabel)
@@ -19288,12 +19390,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
         this.termDirty = true;
       });
     });
-    const aliasSetting = this.aliasSetting = new __ndw_obsidian.Setting(this.contentEl);
+    const aliasSetting = this.aliasSetting = new __ndw_obsidian.Setting(this.contentEl)
+      .setName("同义词")
+      .setDesc("ND 字段 aliases；可用逗号或分号分隔，可留空。");
     aliasSetting.settingEl.addClass("ndw-wide-setting");
     aliasSetting.addText((text) => {
       this.aliasInput = text.inputEl;
-      if (passage) text.setValue(passage.remarks ?? (passage.aliases || []).join(", "));
+      text.setPlaceholder("别名、英文名、缩写；逗号或分号分隔");
     });
+    this.asAliasButton.setText("→同义词");
     this.updateSecondaryField();
     if (this.bookId) {
       const setting = new __ndw_obsidian.Setting(this.contentEl).setName("收录到");
@@ -19314,22 +19419,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
         }
       }
     }
-    const definitionSetting = new __ndw_obsidian.Setting(this.contentEl)
-      .setName("定义")
-      .setDesc("ND 字段 definition；可留空；默认整条高亮，可编辑。");
-    definitionSetting.settingEl.addClass("ndw-definition-setting");
-    const citationButton = definitionSetting.controlEl.createEl("button", {
-      text: "插入引文", cls: "nd-definition-insert-citation", attr: { type: "button" }
-    });
-    citationButton.addEventListener("pointerdown", (event) => event.preventDefault());
-    citationButton.addEventListener("click", () => this.openCitation());
     this.automaticCitation = passage ? passage.citation !== false : Boolean(this.source);
     const initialDefinition = this.generatedDefinition = this.smearDefinition();
     this.definitionEditor = globalThis.__ndwCreateDefinitionMarkdownEditor?.(
       this.app,
       this.contentEl,
       initialDefinition,
-      this.note?.file?.path || ""
+      this.note?.file?.path || "",
+      { active: () => !!this.cloze, pattern: __ndw_clozePattern,
+        refresh: () => { if (this.cloze && this.contentEl.isConnected) this.refreshBlanks(); } }
     ) || null;
     if (!this.definitionEditor) {
       this.definitionInput = this.contentEl.createEl("textarea", {
@@ -19338,14 +19436,16 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       });
       this.definitionInput.value = initialDefinition;
     }
+    this.contentEl.addEventListener("input", (event) => {
+      if (this.cloze && event.target.tagName === "TEXTAREA") this.refreshBlanks();
+    });
     this.contentEl.addEventListener("focusin", (event) => {
       if (event.target === this.definitionInput || event.target?.closest?.(".nd-definition-markdown-editor"))
         this.definitionFocused = true;
     });
 
     const actions = this.contentEl.createDiv({ cls: "ndw-actions" });
-    const cancel = actions.createEl("button", { text: "取消" });
-    cancel.addEventListener("click", () => this.close());
+    if (this.smearCountKey) __ndw_showSmearCount(actions, this.smearCountKey, true);
     this.saveButton = actions.createEl("button", { text: "加入 ND", cls: "mod-cta" });
     this.saveButton.addEventListener("click", () => void this.save());
     this.saveButton.addEventListener("pointerup", (event) => {
@@ -19353,6 +19453,12 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       event.stopPropagation();
       if (!this.saveButton.disabled) void this.save();
     });
+    const citationButton = actions.createEl("button", {
+      text: "插入引文", cls: "nd-definition-insert-citation", attr: { type: "button" }
+    });
+    citationButton.addEventListener("pointerdown", (event) => event.preventDefault());
+    citationButton.addEventListener("click", () => this.openCitation());
+    if (this.ownerLeaf) this.pane = __ndw_smearPane(this, this.ownerLeaf, 760);
     window.setTimeout(() => {
       if (__ndw_obsidian.Platform.isMobile) {
         this.termInput?.blur();
@@ -19369,32 +19475,63 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     return String(this.definitionInput?.value || "");
   }
 
-  switchSmearType(asPassage) {
-    if (asPassage === Boolean(this.passage) || this.saveButton.disabled) return;
+  switchSmearType(mode) {
+    if (this.saveButton.disabled) return;
+    const asPassage = mode !== "term";
+    const switchingCloze = !!this.cloze !== (mode === "cloze");
     const current = this.getDefinitionValue();
     const hasEdits = current !== this.generatedDefinition;
+    if (switchingCloze) {
+      const draft = { current, generatedDefinition: this.generatedDefinition, passageCitation: this.passageCitation,
+        manualCitations: this.manualCitations, hasDefinitionSelections: this.hasDefinitionSelections,
+        prompt: this.termInput.value, remarks: this.aliasInput.value, wasPassage: !!this.passage };
+      if (this.cloze) this.clozeDraft = draft;
+      else this.regularDraft = draft;
+    }
+    this.cloze = mode === "cloze";
     this.passage = asPassage ? this.passageDraft : null;
     if (this.bookScopeRow) this.bookScopeRow.style.display = asPassage ? "none" : "";
     this.termLabel = asPassage ? "问题或标题" : "词条";
-    this.modeButtons.forEach((button, index) => button.setAttribute("aria-pressed", String(index === Number(asPassage))));
+    this.clearSelectionButton.hidden = false;
+    this.asDefinitionButton.setText(this.definitionActionLabel);
+    this.modalEl.classList.toggle("ndw-cloze-mode", this.cloze);
     this.updateSecondaryField();
     this.unitsEl.setAttribute("aria-label", `涂抹选择${this.termLabel}`);
     this.asTermButton.setText(`→${this.termLabel}`);
     this.termSetting.setName(this.termLabel).setDesc(`ND 字段 ${asPassage ? "prompt" : "word"}；涂抹选中的文字会自动填入，可修改。`);
     this.termInput.placeholder = asPassage ? this.termLabel : "词条名称";
-    if (!hasEdits && !this.hasDefinitionSelections) {
+    if (this.cloze) {
+      this.unitsEl.setAttribute("aria-label", "涂抹选择填空答案");
+    }
+    if (switchingCloze) {
+      const draft = this.cloze ? this.clozeDraft : this.regularDraft;
+      this.termInput.value = draft?.prompt || "";
+      this.aliasInput.value = draft?.remarks || "";
+      this.manualCitations = draft?.manualCitations;
+      this.hasDefinitionSelections = draft?.hasDefinitionSelections;
+      this.passageCitation = draft?.passageCitation;
+      if (draft && (draft.wasPassage === asPassage || draft.current !== draft.generatedDefinition || draft.hasDefinitionSelections)) {
+        this.generatedDefinition = draft.generatedDefinition;
+        this.setDefinitionValue(draft.current);
+      } else {
+        this.generatedDefinition = this.cloze ? this.formatPassageBody(this.passageUnits.join("")) : this.smearDefinition();
+        this.setDefinitionValue(this.generatedDefinition);
+      }
+    } else if (!hasEdits && !this.hasDefinitionSelections) {
       this.generatedDefinition = this.smearDefinition();
       this.setDefinitionValue(this.generatedDefinition);
     }
+    if (this.cloze) this.refreshBlanks();
+  }
+
+  get definitionActionLabel() {
+    return this.cloze ? "挖空" : this.passage ? "→内容" : "→定义";
   }
 
   updateSecondaryField() {
-    this.aliasSetting.setName(this.passage ? "备注" : "同义词")
-      .setDesc(this.passage ? "可直接填写，也可将选中文字加入备注。" : "ND 字段 aliases；可用逗号或分号分隔，可留空。");
-    this.aliasInput.placeholder = this.passage ? "输入备注（可选）" : "别名、英文名、缩写；逗号或分号分隔";
-    this.asAliasButton.setText(this.passage ? "加入备注" : "→同义词");
-    const action = this.passage ? "也可以用“加入备注”补充说明。" : "先用“→词条”定词，再用“→同义词”补别名。";
-    this.smearHint.setText(`拖过文字选中${this.termLabel}；也可以 Shift+点击扩展。${action}`);
+    const display = this.passage ? "none" : "";
+    this.aliasSetting.settingEl.style.display = display;
+    this.asAliasButton.style.display = display;
   }
 
   smearDefinition() {
@@ -19434,7 +19571,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       editor.replace(result.change.from, result.change.to, result.change.insert, result.cursor);
       this.manualCitations = true;
       return true;
-    }, this.bookScope?.checked ? this.bookId : "").open();
+    }, this.bookScope?.checked ? this.bookId : "", this.ownerLeaf).open();
   }
 
   setDefinitionValue(value) {
@@ -19568,8 +19705,36 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       this.unitEls[index].classList.toggle("is-selected", this.selected.has(index));
     }
     const selected = this.selectedText();
-    this.selectedEl.setText(selected ? `已选：${selected}` : "未选择");
     this.selectionBar.hidden = !selected;
+    if (this.cloze) this.updateBlankAction();
+  }
+
+  refreshBlanks() {
+    const map = __ndw_blankMap(this.getDefinitionValue(), this.passageUnits);
+    this.blankSpans = [];
+    let offset = map?.start ?? 0, j = 0;
+    for (let i = 0; i < this.unitEls.length; i++) {
+      const end = offset + this.passageUnits[i].length;
+      while (map?.ranges[j] && map.ranges[j][1] <= offset) j++;
+      const range = map?.ranges[j];
+      const inside = !!range && offset >= range[0] && end <= range[1];
+      const classes = this.unitEls[i].classList;
+      classes.toggle("ndw-blanked", inside);
+      if (inside && offset === range[0]) this.blankSpans[j] = { first: i };
+      if (inside && end === range[1] && this.blankSpans[j]) this.blankSpans[j].last = i;
+      offset = end;
+    }
+    this.updateBlankAction();
+  }
+
+  updateBlankAction() {
+    const exact = this.blankSpans?.some(({first,last}) => {
+      if (last === undefined || last - first + 1 !== this.selected.size) return false;
+      for (let i = first; i <= last; i++) if (!this.selected.has(i)) return false;
+      return true;
+    });
+    this.asDefinitionButton.setText(exact ? "去除挖空" : "挖空");
+    this.clearSelectionButton.hidden = !!exact;
   }
 
   applySelection(role) {
@@ -19587,6 +19752,15 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     }
     if (role === "definition") {
       if (!this.definitionEditor && !this.definitionInput) return;
+      if (this.cloze) {
+        try {
+          const marked = __ndw_markBlanks(this.getDefinitionValue(), this.passageUnits, this.selected);
+          this.setDefinitionValue(marked);
+          this.clearSelection();
+          this.refreshBlanks();
+        } catch (error) { new __ndw_obsidian.Notice(error.message); }
+        return;
+      }
       const excerpt = this.passage ? this.selectedText(this.passageUnits) : selected;
       const bullet = __ndw_plainDefinition(__ndw_stripCitation(excerpt).replace(/\s+/gu, " ").trim());
       if (!bullet) return;
@@ -19601,11 +19775,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       this.clearSelection();
       return;
     }
-    if (this.passage) {
-      this.aliasInput.value = [this.aliasInput.value.trimEnd(), selected].filter(Boolean).join("；");
-      this.clearSelection();
-      return;
-    }
+    if (this.passage) return;
     if (!this.termInput.value.trim()) {
       new __ndw_obsidian.Notice(`请先用“→${this.termLabel}”或填写${this.termLabel}，再添加同义词。`);
       return;
@@ -19630,11 +19800,11 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.head = null;
     this.selected.clear();
     for (const unit of this.unitEls) unit.classList.remove("is-selected");
-    this.selectedEl.setText("未选择");
     this.selectionBar.hidden = true;
   }
 
   onClose() {
+    this.pane?.cleanup();
     try { this.definitionEditor?.destroy?.(); } catch {}
     this.definitionEditor = null;
     this.endDrag();
@@ -19648,24 +19818,31 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     if (Date.now() < (this.saveGuardUntil || 0)) return;
     this.saveGuardUntil = Date.now() + 500;
     if (this.passage) {
-      const prompt = this.termInput.value.trim();
+      let prompt = this.cloze ? "" : this.termInput.value.trim();
       const definition = this.getDefinitionValue();
       const body = this.passageBody(definition);
+      if (this.cloze) {
+        if (!__ndw_validCloze(splitDefinitionCitations(body, false).body)) {
+          new __ndw_obsidian.Notice("请先涂抹答案并点「挖空」，检查 ⟦答案⟧ 标记是否完整。");
+          return;
+        }
+        if (!prompt) prompt = Array.from(__ndw_clozeText(body).replace(/\s+/gu, " ")).slice(0, 28).join("");
+      }
       if (!prompt) {
         new __ndw_obsidian.Notice(`请先涂抹或填写${this.termLabel}。`);
         return;
       }
-      const remarks = this.aliasInput.value.trim();
+      const remarks = this.cloze ? "" : (this.passage.remarks ?? (this.passage.aliases || []).join(", "));
       this.saveButton.disabled = true;
       this.saveButton.setText("写入中…");
       try {
         const card = await this.plugin.passageDeck.save({
-          ...this.passage, prompt, remarks, body,
+          ...this.passage, prompt, remarks, body, ...(this.cloze ? { cloze: true, clozeSequential: this.sequenceInput.checked } : {}),
           citation: body !== definition
         });
         this.close();
         this.onDone(this.initialPassage ? card : "saved");
-        new __ndw_obsidian.Notice("段落卡片已保存");
+        new __ndw_obsidian.Notice(this.cloze ? "填空已保存到段落卡片" : "段落卡片已保存");
       } catch (error) {
         new __ndw_obsidian.Notice(`段落卡片保存失败：${error?.message || error}`, 6000);
       } finally {
@@ -19737,7 +19914,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       if (status !== "saved" && status !== "skipped") return;
       this.close();
       window.setTimeout(() => this.onDone(status), 80);
-    }, bookId).open();
+    }, bookId, this.ownerLeaf).open();
   }
 }
 
@@ -19750,6 +19927,18 @@ function __ndw_setTabModalVisible(modal, visible) {
   else modal.app.keymap?.popScope?.(modal.scope);
 }
 
+function __ndw_smearPane(modal, leaf, width) {
+  const pane = __ndw_confineModalToPane(modal, leaf, { width, centerOnMobile: true, followVisibility: true });
+  if (!pane) return null;
+  modal.modalEl.addClass("ndw-smear-pane");
+  modal.modalEl.ndwSmearPane = { content: leaf.view.contentEl, position: pane.position };
+  pane.position();
+  return { cleanup() {
+    delete modal.modalEl.ndwSmearPane;
+    pane.cleanup();
+  } };
+}
+
 function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
   const ownerView = ownerLeaf?.view;
   const contentEl = ownerView?.contentEl;
@@ -19758,7 +19947,10 @@ function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
   modal.containerEl.addClass("ndw-pane-container");
   const backdrop = document.createElement("div");
   backdrop.className = "ndw-pane-backdrop";
-  backdrop.addEventListener("click", () => modal.close());
+  backdrop.addEventListener("click", (event) => {
+    event.stopPropagation();
+    modal.close();
+  });
   modal.containerEl.appendChild(backdrop);
 
   const position = () => {
@@ -19770,7 +19962,7 @@ function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
     const mobileDevice = Boolean(__ndw_obsidian.Platform.isMobile || __ndw_obsidian.Platform.isTablet);
     const useTransformCenter = centerOnMobile && mobileDevice;
     const left = useTransformCenter ? rect.left + rect.width / 2 : rect.left + (rect.width - width) / 2;
-    const modalHeight = modal.modalEl.getBoundingClientRect().height || 0;
+    const modalHeight = Math.min(rect.height - 24, modal.modalEl.getBoundingClientRect().height || 0);
     let top = useTransformCenter ? rect.top + rect.height / 2 : rect.top + 12;
     if (!useTransformCenter && centerOnMobile && modalHeight > 0) {
       top = rect.top + Math.max(12, (rect.height - modalHeight) / 2);
@@ -19792,26 +19984,42 @@ function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
     modal.modalEl.style.setProperty("transform", useTransformCenter ? "translate(-50%, -50%)" : "none", "important");
   };
 
-  const setVisible = (visible) => {
-    __ndw_setTabModalVisible(modal, visible);
-    if (visible) position();
-  };
-  const resize = () => position();
-  window.addEventListener("resize", resize);
-  const leafChangeRef = modal.app.workspace.on("active-leaf-change", (leaf) => {
-    if (leaf !== ownerLeaf) {
-      setVisible(false);
+  const workspace = modal.app.workspace;
+  let scopeActive = true;
+  // A split can remain visible while another leaf owns keyboard input.
+  const syncPane = (active = workspace.activeLeaf) => {
+    if (!options.followVisibility) {
+      __ndw_setTabModalVisible(modal, !active || active === ownerLeaf);
+      if (!active || active === ownerLeaf) position();
       return;
     }
-    setVisible(true);
-  });
+    const rect = contentEl.getBoundingClientRect();
+    const visible = contentEl.isConnected && rect.width >= 80 && rect.height >= 80 &&
+      (contentEl.checkVisibility?.({ visibilityProperty: true }) ?? true);
+    modal.containerEl.classList.toggle("ndw-tab-modal-hidden", !visible);
+    const wantsScope = visible && (!active || active === ownerLeaf);
+    if (scopeActive !== wantsScope && modal.scope) {
+      if (wantsScope) modal.app.keymap?.pushScope?.(modal.scope);
+      else modal.app.keymap?.popScope?.(modal.scope);
+      scopeActive = wantsScope;
+    }
+    if (visible) position();
+  };
+  const activateOwner = () => {
+    if (workspace.activeLeaf !== ownerLeaf) workspace.setActiveLeaf(ownerLeaf, { focus: false });
+  };
+  if (options.followVisibility) modal.modalEl.addEventListener("pointerdown", activateOwner, true);
+  const resize = () => options.followVisibility ? syncPane() : position();
+  window.addEventListener("resize", resize);
+  const leafChangeRef = workspace.on("active-leaf-change", syncPane);
   const layoutChangeRef = modal.app.workspace.on("layout-change", () => {
     const type = ownerView.getViewType?.();
     if (ownerLeaf.view !== ownerView || !type || !modal.app.workspace.getLeavesOfType(type).includes(ownerLeaf)) modal.close();
+    else if (options.followVisibility) syncPane();
   });
   let observer = null;
   if (typeof ResizeObserver !== "undefined") {
-    observer = new ResizeObserver(() => position());
+    observer = new ResizeObserver(resize);
     observer.observe(contentEl);
   }
   let modalObserver = null;
@@ -19825,11 +20033,12 @@ function __ndw_confineModalToPane(modal, ownerLeaf, options = {}) {
     });
     modalObserver.observe(modal.modalEl);
   }
-  setVisible(!modal.app.workspace.activeLeaf || modal.app.workspace.activeLeaf === ownerLeaf);
+  syncPane();
 
   return {
     position,
     cleanup() {
+      if (options.followVisibility) modal.modalEl.removeEventListener("pointerdown", activateOwner, true);
       window.removeEventListener("resize", resize);
       modal.app.workspace.offref(leafChangeRef);
       modal.app.workspace.offref(layoutChangeRef);
@@ -21593,10 +21802,11 @@ function bindDefinitionNoteLinks(app, root, sourcePath) {
   }
 }
 
-function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component = null) {
+function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component = null, decorate = null) {
   if (!target) return;
   target.addClass("ndw-rendered-markdown");
   target.setText(__ndw_termSnippet(markdown));
+  if (decorate === __ndw_underlineAnswers) decorate(target);
   const renderer = __ndw_obsidian.MarkdownRenderer;
   if (!renderer?.render) return;
   const staging = document.createElement("div");
@@ -21606,10 +21816,12 @@ function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component 
     const renderedMarkdown = markdown.includes("[^") ? prepareDefinitionCitationsForRender(markdown) : markdown;
     Promise.resolve(renderer.render(app, renderedMarkdown, staging, sourcePath, component))
       .then(() => {
-        if (!target.isConnected) return;
+        if (!target.isConnected || staging.parentNode !== target) return;
         __ndw_renderNdMarkers(staging);
         moveDefinitionSourceDivider(staging);
         bindDefinitionNoteLinks(app, staging, sourcePath);
+        decorate?.(staging);
+        if (decorate === __ndw_underlineAnswers && markdown.includes("＿＿＿＿")) __ndw_underlineBlanks(staging);
         target.empty();
         while (staging.firstChild) target.appendChild(staging.firstChild);
       })
@@ -21796,7 +22008,8 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
 
   renderEntry(entry) {
     this.entry = entry;
-    this.titleEl.setText(entry.word || "");
+    this.titleEl.setText(entry.cloze ? "" : entry.word || "");
+    this.titleEl.classList.toggle("ndw-cloze-toolbar", !!entry.cloze);
     this.contentEl.empty();
     const card = this.contentEl.createDiv({ cls: "ndw-term-detail-card" });
     if (this.passageDeck) card.addClass("ndw-passage-detail-card");
@@ -21807,7 +22020,7 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     card.createDiv({ cls: "ndw-term-detail-rule" });
     const body = card.createDiv({ cls: "ndw-term-detail-def" });
     const markdown = this.passageDeck ? __ndw_passageDefinition(entry) : entry.definition || "（暂无定义）";
-    __ndw_renderMarkdown(this.app, markdown, body, entry.filePath || "", this);
+    __ndw_renderCardBody(this.app, entry, markdown, body, this, card);
     if (__ndw_obsidian.Platform.isMobile || __ndw_obsidian.Platform.isTablet) {
       this.contentEl.createDiv({
         cls: "ndw-term-swipe-hint",
@@ -21892,7 +22105,9 @@ class __NdwTermDetailModal extends __ndw_obsidian.Modal {
     this.pointerStart = null;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
-    if (this.passageDeck && start.target.closest?.(".ndw-passage-detail-card") &&
+    const detailCard = start.target.closest?.(".ndw-passage-detail-card");
+    if (detailCard && Math.hypot(dx, dy) > 10) detailCard.ndwIgnoreTapUntil = performance.now() + 300;
+    if (this.passageDeck && detailCard &&
       Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
       void this.ratePassage(dx > 0 ? "familiar" : "unfamiliar");
       return;
@@ -23410,11 +23625,11 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     const starred = summary ? summary.starred : Boolean(__ndw_cardStars()[entryKey]);
     this.starEl.classList.toggle("is-starred", starred);
     this.cardEl.empty();
-    this.cardEl.createDiv({ cls: "ndw-review-word", text: entry.word });
+    if (!entry.cloze) this.cardEl.createDiv({ cls: "ndw-review-word", text: entry.word });
     if (entry.aliases?.length) this.cardEl.createDiv({ cls: "ndw-review-aliases", text: entry.aliases.join("、") });
     const def = this.cardEl.createDiv({ cls: "ndw-review-def" });
     const markdown = this.passageDeck ? __ndw_passageDefinition(entry) : entry.definition || "（暂无定义）";
-    __ndw_renderMarkdown(this.app, markdown, def, entry.filePath || "", this.ownerLeaf?.view || this.app.workspace.activeLeaf?.view || this);
+    __ndw_renderCardBody(this.app, entry, markdown, def, this.ownerLeaf?.view || this.app.workspace.activeLeaf?.view || this, this.cardEl);
     this.resetTransform();
   }
 
@@ -23641,6 +23856,7 @@ class __NdwCardReviewModal extends __ndw_obsidian.Modal {
     if (this.pointerStart?.id !== event.pointerId) return;
     const dx = event.clientX - this.pointerStart.x;
     const dy = event.clientY - this.pointerStart.y;
+    if (Math.hypot(dx, dy) > 10) this.cardEl.ndwIgnoreTapUntil = performance.now() + 300;
     const def = this.scrollTarget;
     const startedAtTop = this.scrollAtTop;
     const startedAtBottom = this.scrollAtBottom;
@@ -24805,9 +25021,18 @@ function __ndw_passageSaveError(error) {
   new __ndw_obsidian.Notice(`段落卡片数据未保存：${error?.message || error}`, 6000);
 }
 
+function __ndw_passageTitle(card) {
+  // Older cloze cards stored a type prefix in the generated title.
+  const prefix = "填空 · ";
+  return card.cloze && card.prompt.startsWith(prefix)
+    ? card.prompt.slice(prefix.length).replaceAll("（ ）", "＿＿＿＿")
+    : card.prompt;
+}
+
 function __ndw_passageEntry(card) {
   const aliases = card.remarks == null ? card.aliases : card.remarks ? [card.remarks] : [];
-  return { ...card, word: card.prompt, aliases, filePath: card.sourcePath };
+  const word = __ndw_passageTitle(card);
+  return { ...card, word, aliases, filePath: card.sourcePath };
 }
 
 function __ndw_passageSource(entry) {
@@ -24828,6 +25053,92 @@ function __ndw_passageCitation(body, source) {
   const reference = `${separator}[^${number}]`;
   const footer = `\n\n**来源：**\n[^${number}]: ${source}`;
   return { reference, footer, markdown: body + reference + footer };
+}
+
+// Keep the Markdown fallback readable, then draw each blank as one unbroken line.
+function __ndw_underlineBlanks(root) {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, 4);
+  const nodes = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode.data.includes("＿＿＿＿")) nodes.push(walker.currentNode);
+  }
+  for (const node of nodes) {
+    const fragment = doc.createDocumentFragment();
+    node.data.split("＿＿＿＿").forEach((text, index) => {
+      if (index) {
+        const blank = doc.createElement("span");
+        blank.className = "ndw-cloze-blank";
+        blank.setAttribute("aria-label", "填空");
+        fragment.append(blank);
+      }
+      fragment.append(text);
+    });
+    node.replaceWith(fragment);
+  }
+}
+
+// Keep the original Markdown nodes and link handlers even across styled answer fragments.
+function __ndw_underlineAnswers(root) {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, 4);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let marked = false;
+  for (const node of nodes) {
+    if (!marked && !node.data.includes("⟦")) continue;
+    const fragment = doc.createDocumentFragment();
+    for (const part of node.data.split(/([⟦⟧])/u)) {
+      if (!part) continue;
+      if (part === "⟦" || part === "⟧") {
+        marked = part === "⟦";
+      } else if (marked) {
+        const answer = doc.createElement("span");
+        answer.className = "ndw-cloze-solution";
+        answer.textContent = part;
+        fragment.append(answer);
+      } else fragment.append(part);
+    }
+    node.replaceWith(fragment);
+  }
+}
+
+const __ndw_pendingReveals = new WeakMap();
+function __ndw_renderCardBody(app, entry, markdown, target, component, card) {
+  // Review reuses the same card element when paging, even without revealing.
+  if (card && __ndw_pendingReveals.has(card)) {
+    card.removeEventListener("click", __ndw_pendingReveals.get(card));
+    __ndw_pendingReveals.delete(card);
+  }
+  const render = (text, decorate) => __ndw_renderMarkdown(app, text, target, entry.filePath || "", component, decorate);
+  if (!entry.cloze) return render(markdown);
+  render(__ndw_clozeText(markdown), __ndw_underlineBlanks);
+  if (!card) return;
+  const total = entry.clozeSequential ? Array.from(markdown.matchAll(__ndw_clozePattern)).length : 1;
+  const showLabel = total > 1 ? "按回车或空格显示下一个答案" : "按回车或空格揭晓全部填空";
+  let shown = 0;
+  const toggle = event => {
+    if (event.target.closest("a, button, input, textarea, select, [role=link], .internal-link, .def-decoration, .def-link-decoration")) return;
+    if (!target.isConnected || (event.detail && performance.now() < card.ndwIgnoreTapUntil)) return;
+    if (target.ownerDocument?.getSelection()?.isCollapsed === false) return;
+    shown = shown >= total ? 0 : shown + 1;
+    target.setAttribute("aria-label", shown === total ? "按回车或空格隐藏全部答案" : showLabel);
+    if (!shown) return render(__ndw_clozeText(markdown), __ndw_underlineBlanks);
+    if (shown === total) return render(markdown, __ndw_underlineAnswers);
+    let index = 0;
+    const partial = markdown.replace(__ndw_clozePattern, match => ++index <= shown ? match : "＿＿＿＿");
+    render(partial, __ndw_underlineAnswers);
+  };
+  target.setAttribute("tabindex", "0");
+  target.setAttribute("aria-label", showLabel);
+  target.onkeydown = event => {
+    if (event.target !== target || !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) toggle(event);
+  };
+  __ndw_pendingReveals.set(card, toggle);
+  card.addEventListener("click", toggle);
 }
 
 function __ndw_passageDefinition(entry) {
@@ -24851,12 +25162,14 @@ function __ndw_editPassageCard(app, deck, entry, onUpdate, onClose) {
   const editor = new Editor(app, null, onClose, null, {
     ...__ndw_passageEntry(card), aliases: card.aliases || [], definition: __ndw_passageDefinition(card)
   }, {
-    title: "编辑段落卡片",
+    title: card.cloze ? "编辑填空 · 用 ⟦答案⟧ 标记填空" : "编辑段落卡片",
     nameLabel: "问题或标题",
     secondaryLabel: "备注",
     secondaryPlaceholder: "输入备注（可选）",
     secondaryValue: card.remarks ?? (card.aliases || []).join(", "),
     save: async ({ word, secondaryText, definition }) => {
+      if (card.cloze && !__ndw_validCloze(splitDefinitionCitations(definition, false).body))
+        throw new Error("请至少保留一处完整的 ⟦答案⟧。");
       const saved = await deck.save({ ...card, prompt: word, remarks: secondaryText, body: definition, citation: false });
       onUpdate?.(saved);
     },
@@ -24865,7 +25178,7 @@ function __ndw_editPassageCard(app, deck, entry, onUpdate, onClose) {
       onUpdate?.(null);
     }
   });
-  void editor.open(card.prompt).catch((error) => {
+  void editor.open(__ndw_passageTitle(card)).catch((error) => {
     editor.destroy();
     onClose();
     new __ndw_obsidian.Notice(`打开段落卡片编辑器失败：${error?.message || error}`);
@@ -25075,10 +25388,12 @@ class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
         event.stopPropagation();
         void this.deck.toggleStar(entry.id).catch(__ndw_passageSaveError);
       });
-      card.createDiv({ cls: "ndw-card-word", text: entry.word });
-      if (entry.aliases?.length) card.createDiv({ cls: "ndw-card-aliases", text: entry.aliases.join("、") });
-      const preview = card.createDiv({ cls: "ndw-card-def" });
-      __ndw_renderMarkdown(this.app, __ndw_passageDefinition(entry), preview, entry.filePath, this);
+      if (!entry.cloze) {
+        card.createDiv({ cls: "ndw-card-word", text: entry.word });
+        if (entry.aliases?.length) card.createDiv({ cls: "ndw-card-aliases", text: entry.aliases.join("、") });
+      }
+      const preview = card.createDiv({ cls: entry.cloze ? "ndw-card-def ndw-cloze-preview" : "ndw-card-def" });
+      __ndw_renderCardBody(this.app, entry, __ndw_passageDefinition(entry), preview, this);
       const footer = card.createDiv({ cls: "ndw-card-footer" });
       const date = entry.createdAt ? new Date(entry.createdAt).toLocaleDateString("zh-CN") : "时间未知";
       footer.createSpan({ text: date, attr: { title: entry.sourceTitle || entry.sourcePath || "" } });
@@ -25473,6 +25788,7 @@ function __ndw_installInputViewport(doc) {
       else modal.style.removeProperty(property);
     }
     panel = null;
+    modal.ndwSmearPane?.position();
   };
 
   const keepFieldVisible = (field, modal, inline) => {
@@ -25567,11 +25883,16 @@ function __ndw_installInputViewport(doc) {
       keepFieldVisible(field, modal, true);
       return;
     }
-    const left = viewport?.offsetLeft || 0;
-    const right = left + (viewport?.width || win.innerWidth);
+    const bounds = modal.ndwSmearPane?.content.getBoundingClientRect();
+    const viewportLeft = viewport?.offsetLeft || 0;
+    const left = Math.max(viewportLeft, bounds?.left ?? viewportLeft);
+    const right = Math.min(viewportLeft + (viewport?.width || win.innerWidth), bounds?.right ?? Infinity);
+    const paneTop = Math.max(top, bounds?.top ?? top);
+    bottom = Math.min(bottom, bounds?.bottom ?? Infinity);
+    if (right - left <= 2 * gap || bottom - paneTop < 96) return;
     const width = Math.min(panel.width, right - left - 2 * gap);
     const x = Math.max(left + gap, Math.min(panel.center - width / 2, right - width - gap));
-    const y = Math.max(top + gap, Math.min(panel.top, top + 44, bottom - 96));
+    const y = Math.max(paneTop + gap, Math.min(panel.top, top + 44, bottom - 96));
     const availableHeight = Math.floor(bottom - y - gap);
     const style = {
       position: "fixed", top: `${Math.round(y)}px`, right: "auto", bottom: "auto", left: `${Math.round(x)}px`,
