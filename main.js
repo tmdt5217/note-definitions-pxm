@@ -3906,7 +3906,7 @@ var require_pxm_main = __commonJS({
         var _a, _b;
         this.submitting = false;
         this.modal.setTitle(`Edit definition for '${def.word}'`);
-        this.modal.contentEl.addClass("nd-definition-form");
+        this.modal.contentEl.addClass("nd-definition-form", "nd-definition-form-layout");
         const canRenameShard = window.NoteDefinition.settings.scalabilityMode === true && window.NoteDefinition.settings.deterministicShardingMode === true;
         let wordText;
         if (canRenameShard) {
@@ -4070,7 +4070,7 @@ var require_pxm_main = __commonJS({
         this.submitting = false;
         const isMobile = import_obsidian92.Platform.isMobile;
         this.modal.setTitle(this.editActions?.title || (this.editDef ? "Edit Definition" : "Add Definition"));
-        this.modal.contentEl.addClass("nd-definition-form");
+        this.modal.contentEl.addClass("nd-definition-form", "nd-definition-form-layout");
         this.modal.contentEl.createDiv({
           cls: "edit-modal-section-header",
           text: this.editActions?.nameLabel || "Word/Phrase"
@@ -19161,6 +19161,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.titleEl.setText(passage?.id ? "编辑段落卡片" : "涂抹加入 ND");
     this.modalEl.addClass("ndw-modal");
     this.modalEl.addClass("ndw-smear-modal");
+    // Footnote Shortcut routes ND forms to their own citation command and skips note cleanup.
+    this.contentEl.addClass("nd-definition-form");
     if (!passage?.id) {
       const modes = this.titleEl.createSpan({ cls: "ndw-smear-type", attr: { role: "group", "aria-label": "形成方式" } });
       this.modeButtons = [false, true].map((asPassage) => {
@@ -25935,7 +25937,7 @@ function __ndw_installEncyclopediaButton(app) {
       });
     }
     const formSidePadding = __ndw_obsidian.Platform?.isMobile ? "10px" : "4px";
-    document.querySelectorAll(".nd-definition-form").forEach((form) => {
+    document.querySelectorAll(".nd-definition-form-layout").forEach((form) => {
       form.style.setProperty("padding-left", formSidePadding, "important");
       form.style.setProperty("padding-right", formSidePadding, "important");
       form.style.setProperty("box-sizing", "border-box", "important");

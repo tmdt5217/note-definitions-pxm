@@ -152,12 +152,12 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 }
 
 /* Bounded natural growth: title/aliases wrap, Markdown owns its own layout. */
-.nd-definition-form {
+.nd-definition-form-layout {
 	--nd-definition-min-height: min(20vh, 150px);
 	--nd-definition-max-height: min(45vh, 32em);
 	overflow-y: auto;
 }
-.nd-definition-form textarea.edit-modal-aliases {
+.nd-definition-form-layout textarea.edit-modal-aliases {
 	height: auto;
 	min-height: 2.2em;
 	max-height: min(25vh, 12em);
@@ -167,7 +167,7 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 	overflow-wrap: anywhere;
 	overflow-y: auto;
 }
-.nd-definition-form textarea.edit-modal-textarea {
+.nd-definition-form-layout textarea.edit-modal-textarea {
 	height: auto;
 	min-height: var(--nd-definition-min-height);
 	max-height: var(--nd-definition-max-height);
@@ -184,35 +184,35 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 }
 
 /* Edit Definition: thin neutral border, color change on focus (no thick ring) */
-.nd-definition-form textarea.edit-modal-aliases,
-.nd-definition-form textarea.edit-modal-textarea,
-.nd-definition-form input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not(:where(.nd-related-terms-input > input)),
-.nd-definition-form .nd-definition-markdown-editor {
+.nd-definition-form-layout textarea.edit-modal-aliases,
+.nd-definition-form-layout textarea.edit-modal-textarea,
+.nd-definition-form-layout input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not(:where(.nd-related-terms-input > input)),
+.nd-definition-form-layout .nd-definition-markdown-editor {
 	border: 1px solid var(--background-modifier-border) !important;
 	border-radius: var(--radius-s) !important;
 	box-shadow: none !important;
 	outline: none !important;
 	transition: border-color 0.12s ease;
 }
-.nd-definition-form textarea.edit-modal-aliases:focus,
-.nd-definition-form textarea.edit-modal-textarea:focus,
-.nd-definition-form input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not(:where(.nd-related-terms-input > input)):focus,
-.nd-definition-form .nd-definition-markdown-editor:focus-within {
+.nd-definition-form-layout textarea.edit-modal-aliases:focus,
+.nd-definition-form-layout textarea.edit-modal-textarea:focus,
+.nd-definition-form-layout input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not(:where(.nd-related-terms-input > input)):focus,
+.nd-definition-form-layout .nd-definition-markdown-editor:focus-within {
 	border-color: var(--interactive-accent) !important;
 	box-shadow: none !important;
 	outline: none !important;
 }
-.nd-definition-form .edit-modal-section-header {
+.nd-definition-form-layout .edit-modal-section-header {
 	margin-top: 2px;
 	margin-bottom: 3px;
 }
-.nd-definition-form textarea.edit-modal-aliases {
+.nd-definition-form-layout textarea.edit-modal-aliases {
 	margin-bottom: 4px;
 }
-.nd-definition-form .nd-definition-markdown-editor {
+.nd-definition-form-layout .nd-definition-markdown-editor {
 	margin-bottom: 6px;
 }
-.nd-definition-form .nd-definition-markdown-editor .cm-sizer {
+.nd-definition-form-layout .nd-definition-markdown-editor .cm-sizer {
 	padding-left: 8px;
 	padding-right: 8px;
 }
@@ -298,28 +298,28 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 }
 
 /* Override the embedded editor's fixed theme/mobile heights at one root. */
-.nd-definition-form .nd-definition-markdown-editor {
+.nd-definition-form-layout .nd-definition-markdown-editor {
 	height: auto !important;
 	min-height: var(--nd-definition-min-height) !important;
 	max-height: var(--nd-definition-max-height);
 	overflow: hidden;
 }
-.nd-definition-form .nd-definition-markdown-editor .markdown-source-view,
-.nd-definition-form .nd-definition-markdown-editor .cm-editor {
+.nd-definition-form-layout .nd-definition-markdown-editor .markdown-source-view,
+.nd-definition-form-layout .nd-definition-markdown-editor .cm-editor {
 	height: auto !important;
 	min-height: var(--nd-definition-min-height) !important;
 	max-height: none !important;
 }
-.nd-definition-form .nd-definition-markdown-editor .cm-scroller {
+.nd-definition-form-layout .nd-definition-markdown-editor .cm-scroller {
 	height: auto !important;
 	min-height: var(--nd-definition-min-height) !important;
 	max-height: var(--nd-definition-max-height) !important;
 	overflow-y: auto !important;
 }
-.nd-definition-form .nd-definition-markdown-editor .cm-sizer {
+.nd-definition-form-layout .nd-definition-markdown-editor .cm-sizer {
 	min-height: 0 !important;
 }
-.nd-definition-form .nd-definition-markdown-editor .cm-content {
+.nd-definition-form-layout .nd-definition-markdown-editor .cm-content {
 	min-height: var(--nd-definition-min-height) !important;
 }
 
@@ -344,14 +344,14 @@ body.note-definitions-pxm-aliases-normal .nd-ency-def-aliases {
 .edit-modal-actions .edit-modal-save-button {
 	float: none;
 }
-.nd-definition-form .edit-modal-actions {
+.nd-definition-form-layout .edit-modal-actions {
 	position: sticky;
 	bottom: 0;
 	z-index: 2;
 	background: transparent !important;
 	padding: 4px 0 0;
 }
-.is-mobile .nd-definition-form .edit-modal-actions {
+.is-mobile .nd-definition-form-layout .edit-modal-actions {
 	/* Mobile actions belong to the form's scroll flow, not a bottom overlay. */
 	position: static !important;
 	bottom: auto;
@@ -1308,7 +1308,7 @@ body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
 	border-color: var(--interactive-accent);
 }
 
-.nd-definition-form .nd-related-terms-input > input[type="text"] {
+.nd-definition-form-layout .nd-related-terms-input > input[type="text"] {
 	flex: 1 1 160px;
 	width: auto;
 	min-width: 0;
@@ -2043,42 +2043,42 @@ body.is-mobile .ndw-ency-delete {
 }
 
 /* Mobile Edit Definition: reserve keyboard area and scroll the form instead of shrinking fields */
-.is-mobile .modal-content.nd-definition-form {
+.is-mobile .modal-content.nd-definition-form-layout {
   max-height: 62vh !important;
   overflow-y: auto !important;
   overscroll-behavior: contain;
   padding-bottom: 18px;
 }
-.is-mobile .nd-definition-form .nd-definition-markdown-editor {
+.is-mobile .nd-definition-form-layout .nd-definition-markdown-editor {
   min-height: 120px !important;
   max-height: 26vh !important;
 }
-.is-mobile .nd-definition-form .nd-definition-markdown-editor .cm-scroller {
+.is-mobile .nd-definition-form-layout .nd-definition-markdown-editor .cm-scroller {
   max-height: 26vh !important;
   overflow-y: auto !important;
 }
 
 /* Mobile Edit Definition: keep every element at its natural height; scroll the whole form */
-.is-mobile .modal-content.nd-definition-form {
+.is-mobile .modal-content.nd-definition-form-layout {
   display: block !important;
   max-height: 62vh !important;
   overflow-y: auto !important;
   overscroll-behavior: contain;
   padding-bottom: 18px;
 }
-.is-mobile .modal-content.nd-definition-form > * {
+.is-mobile .modal-content.nd-definition-form-layout > * {
   flex: 0 0 auto !important;
   min-height: 0;
 }
-.is-mobile .nd-definition-form textarea,
-.is-mobile .nd-definition-form .nd-definition-markdown-editor,
-.is-mobile .nd-definition-form .edit-modal-actions,
-.is-mobile .nd-definition-form .nd-related-terms-field {
+.is-mobile .nd-definition-form-layout textarea,
+.is-mobile .nd-definition-form-layout .nd-definition-markdown-editor,
+.is-mobile .nd-definition-form-layout .edit-modal-actions,
+.is-mobile .nd-definition-form-layout .nd-related-terms-field {
   flex-shrink: 0 !important;
 }
 
 /* Give mobile Edit Definition content breathing room from both screen edges */
-.modal-content.nd-definition-form {
+.modal-content.nd-definition-form-layout {
   padding: 8px 10px !important;
   box-sizing: border-box !important;
 }
@@ -3833,14 +3833,14 @@ body.is-mobile .ndw-input-viewport:is(.modal, .prompt) {
 body.is-mobile .ndw-input-viewport > :is(.modal-title, .prompt-input-container) {
   flex: 0 0 auto !important;
 }
-body.is-mobile .ndw-input-viewport > :is(.modal-content, .modal-content.nd-definition-form, .prompt-results) {
+body.is-mobile .ndw-input-viewport > :is(.modal-content, .modal-content.nd-definition-form-layout, .prompt-results) {
   flex: 1 1 auto !important;
   min-height: 0 !important;
   max-height: none !important;
   overflow-y: auto !important;
   overscroll-behavior-y: contain;
 }
-body.is-mobile .nd-add-definition-view.nd-definition-form.ndw-input-viewport {
+body.is-mobile .nd-add-definition-view.nd-definition-form-layout.ndw-input-viewport {
   max-height: var(--ndw-input-height) !important;
   overflow-y: auto !important;
   overscroll-behavior-y: contain;
@@ -4179,11 +4179,11 @@ body.is-mobile .ndw-all-terms-list {
 
 /* Desktop Edit Definition: keep the outer modal size, remove inner dead space, let inputs use it. */
 @media (min-width: 769px) and (pointer: fine) {
-  .modal:has(.nd-definition-form) {
+  .modal:has(.nd-definition-form-layout) {
     padding-left: 4px !important;
     padding-right: 4px !important;
   }
-  .modal:has(.nd-definition-form) .modal-content.nd-definition-form {
+  .modal:has(.nd-definition-form-layout) .modal-content.nd-definition-form-layout {
     display: flex !important;
     flex-direction: column !important;
     height: 100% !important;
@@ -4193,48 +4193,48 @@ body.is-mobile .ndw-all-terms-list {
     padding: 6px 8px 8px !important;
     box-sizing: border-box !important;
   }
-  .nd-definition-form > .edit-modal-section-header,
-  .nd-definition-form > textarea.edit-modal-aliases,
-  .nd-definition-form > .edit-modal-citation-actions,
-  .nd-definition-form > .nd-related-terms-field,
-  .nd-definition-form > .edit-modal-actions {
+  .nd-definition-form-layout > .edit-modal-section-header,
+  .nd-definition-form-layout > textarea.edit-modal-aliases,
+  .nd-definition-form-layout > .edit-modal-citation-actions,
+  .nd-definition-form-layout > .nd-related-terms-field,
+  .nd-definition-form-layout > .edit-modal-actions {
     flex: 0 0 auto;
   }
-  .nd-definition-form .edit-modal-section-header {
+  .nd-definition-form-layout .edit-modal-section-header {
     margin-top: 0;
     margin-bottom: 2px;
   }
-  .nd-definition-form > textarea.edit-modal-aliases {
+  .nd-definition-form-layout > textarea.edit-modal-aliases {
     margin-bottom: 2px;
   }
-  .nd-definition-form .nd-definition-markdown-editor {
+  .nd-definition-form-layout .nd-definition-markdown-editor {
     flex: 1 1 auto !important;
     min-height: var(--nd-definition-min-height) !important;
     max-height: none !important;
     margin-bottom: 4px;
   }
-  .nd-definition-form .nd-definition-markdown-editor .markdown-source-view,
-  .nd-definition-form .nd-definition-markdown-editor .cm-editor {
+  .nd-definition-form-layout .nd-definition-markdown-editor .markdown-source-view,
+  .nd-definition-form-layout .nd-definition-markdown-editor .cm-editor {
     height: 100% !important;
     min-height: 0 !important;
     max-height: none !important;
   }
-  .nd-definition-form .nd-definition-markdown-editor .cm-scroller {
+  .nd-definition-form-layout .nd-definition-markdown-editor .cm-scroller {
     height: 100% !important;
     min-height: 0 !important;
     max-height: none !important;
     overflow-y: auto !important;
   }
-  .nd-definition-form .nd-definition-markdown-editor .cm-content {
+  .nd-definition-form-layout .nd-definition-markdown-editor .cm-content {
     min-height: 100% !important;
   }
-  .nd-definition-form textarea.edit-modal-textarea {
+  .nd-definition-form-layout textarea.edit-modal-textarea {
     flex: 1 1 auto;
     min-height: var(--nd-definition-min-height);
     max-height: none;
     height: auto;
   }
-  .nd-definition-form .edit-modal-actions {
+  .nd-definition-form-layout .edit-modal-actions {
     margin-top: 4px;
   }
 }
