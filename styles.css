@@ -1710,7 +1710,8 @@ body:not(.is-mobile) .ndw-smear-modal .ndw-units button.ndw-unit {
 .ndw-hl-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
 .ndw-weread-smear-count { display: block; color: var(--text-accent); font-size: var(--font-ui-smaller); }
 .ndw-weread-smear-count[hidden] { display: none; }
-.ndw-hl-foot .ndw-weread-smear-count { order: -1; margin-inline-end: 8px; }
+.ndw-hl-foot .ndw-weread-smear-count { order: -1; margin-inline-end: auto; padding-inline-end: 8px; flex: none; white-space: nowrap; }
+.ndw-hl-foot .ndw-chapter { min-width: 0; overflow-wrap: anywhere; }
 .ndw-smear-modal .ndw-actions { align-items: center; flex-wrap: nowrap; }
 .ndw-smear-modal .ndw-actions > .ndw-weread-smear-count {
   margin-inline-end: auto;
