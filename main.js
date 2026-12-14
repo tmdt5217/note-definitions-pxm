@@ -19306,6 +19306,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       for (const [value, text] of [["book", "本书词典"], ["global", "大词典"]]) {
         const label = group.createEl("label");
         const radio = label.createEl("input", { attr: { type: "radio", name, value } });
+        label.createSpan({ cls: "ndw-book-scope-indicator", attr: { "aria-hidden": "true" } });
         label.createSpan({ text });
         if (value === "book") {
           radio.checked = true;
