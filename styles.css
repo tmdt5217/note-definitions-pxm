@@ -3330,7 +3330,35 @@ body.is-mobile .ndw-ency-delete {
 
 /* Highlight row: smear button on the left, favorite star on the right */
 .ndw-smear-btn { right: 52px !important; }
-.ndw-highlight-star { right: 8px !important; }
+.ndw-reading-highlights .ndw-highlight-star {
+  right: 8px !important;
+  display: flex !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-sizing: border-box;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+.ndw-reading-highlights .ndw-highlight-star:not(.is-starred) { color: var(--text-muted, #888) !important; }
+.ndw-reading-highlights .ndw-highlight-star > svg {
+  display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  flex: none !important;
+  width: 22px !important;
+  height: 22px !important;
+  stroke: currentColor !important;
+}
+.ndw-reading-highlights .ndw-hl-text > span.ndw-book-term {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  white-space: inherit;
+  vertical-align: baseline;
+}
 
 .ndw-smear-btn {
   width: 32px;
@@ -4660,7 +4688,7 @@ button.ndw-book-term {
 
 .ndw-book-search-text > .ndw-book-search-term,
 .ndw-book-info .ndw-book-search-term,
-.ndw-reading-highlights .ndw-hl-text > button.ndw-book-term {
+.ndw-reading-highlights .ndw-hl-text > .ndw-book-term {
   color: var(--bold-color, var(--color-red));
   -webkit-text-fill-color: var(--bold-color, var(--color-red));
   font-weight: var(--bold-weight, 700);
