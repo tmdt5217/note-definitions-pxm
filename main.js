@@ -10276,6 +10276,29 @@ function suggestDefinitionCitationSources(sources, query) {
     return true;
   }).sort((a, b) => Number(!normalize(a.source).startsWith(needle)) - Number(!normalize(b.source).startsWith(needle))).slice(0, 6);
 }
+async function loadDefinitionCitationSources(app, bookId) {
+  const catalog = app.plugins?.plugins?.["footnote-shortcut-pxm"]?.citationSourceCatalog;
+  const notes = async () => {
+    if (typeof catalog?.allSources === "function") return catalog.allSources();
+    const sources = [];
+    const files = app.vault.getMarkdownFiles();
+    for (let i = 0; i < files.length; i += 24) {
+      const batch = await Promise.allSettled(files.slice(i, i + 24).map(async (file) =>
+        definitionCitationSources(await app.vault.cachedRead(file))));
+      for (const result of batch) if (result.status === "fulfilled") sources.push(...result.value);
+    }
+    return sources;
+  };
+  const results = await Promise.allSettled([
+    notes(),
+    bookId ? __ndw_bookEntries(app, bookId) : []
+  ]);
+  const [markdown, book] = results;
+  return [
+    ...(markdown.status === "fulfilled" ? markdown.value : []),
+    ...(book.status === "fulfilled" ? book.value.flatMap((entry) => definitionCitationSources(entry.definition || "")) : [])
+  ];
+}
 function canInsertDefinitionCitation(body, offset) {
   if (!Number.isInteger(offset) || offset < 0 || offset > body.length)
     return false;
@@ -10538,10 +10561,11 @@ function createObsidianCitationEditor(editor, beforeChange = () => {
   };
 }
 var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
-  constructor(app, sources, commit) {
+  constructor(app, sources, commit, bookId = "") {
     super(app);
     this.sources = sources;
     this.commit = commit;
+    this.bookId = bookId;
     this.shouldRestoreSelection = false;
   }
   onOpen() {
@@ -10551,8 +10575,10 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
       cls: "nd-citation-source-input",
       attr: { rows: "1", wrap: "soft", "aria-label": "\u5F15\u7528\u6765\u6E90", placeholder: "\u586B\u5199\u4F5C\u8005\u3001\u6587\u732E\u6216\u539F\u6587\u94FE\u63A5" }
     });
-    const menu = this.contentEl.createDiv({ cls: "nd-citation-source-suggestions", attr: { "aria-label": "\u672C\u8BCD\u6761\u5DF2\u6709\u6765\u6E90" } });
+    const menu = this.contentEl.createDiv({ cls: "nd-citation-source-suggestions", attr: { "aria-label": "引文搜索结果" } });
     let candidates = [], selected = -1, composing = false;
+    const localKeys = new Set(this.sources.map((candidate) => normalize(candidate.source)));
+    let sharedSources = [], loading, loaded = false;
     const choose = (source) => {
       if (!composing && source.trim() && this.commit(source))
         this.close();
@@ -10568,11 +10594,28 @@ var DefinitionCitationSourceModal = class extends import_obsidian3.Modal {
       menu.empty();
       buttons.length = 0;
       selected = -1;
-      candidates = suggestDefinitionCitationSources(this.sources, input.value);
-      for (const candidate of candidates) {
-        const button = menu.createEl("button", { text: candidate.source, attr: { type: "button" } });
-        button.addEventListener("click", () => choose(candidate.source));
-        buttons.push(button);
+      const query = input.value.trim();
+      const local = suggestDefinitionCitationSources(this.sources, query);
+      const shared = query
+        ? suggestDefinitionCitationSources(sharedSources, query)
+        : [];
+      candidates = [...local, ...shared];
+      for (const [title, group] of [["当前已有来源", local], ["其他笔记或词条的来源", shared]]) {
+        if (!group.length) continue;
+        menu.createDiv({ cls: "ndw-hint", text: title });
+        for (const candidate of group) {
+          const button = menu.createEl("button", { text: candidate.source, attr: { type: "button" } });
+          button.addEventListener("click", () => choose(candidate.source));
+          buttons.push(button);
+        }
+      }
+      if (query && !loaded) {
+        menu.createDiv({ cls: "ndw-hint", text: "正在搜索其他来源…" });
+        loading ??= loadDefinitionCitationSources(this.app, this.bookId).then((sources) => {
+          sharedSources = sources.filter((candidate) => !localKeys.has(normalize(candidate.source)));
+          loaded = true;
+          if (input.isConnected) render();
+        });
       }
     };
     input.addEventListener("compositionstart", () => {
@@ -19383,33 +19426,6 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     }
     const before = editor.getValue();
     const cursor = this.definitionFocused ? editor.getOffset() : splitDefinitionCitations(before, false).body.length;
-    const footnotes = this.app.plugins?.plugins?.["footnote-shortcut-pxm"];
-    if (typeof footnotes?.openCitation === "function") {
-      // Present the existing ND source block as a Footnote Shortcut reference section.
-      // Keep the heading width so cursor offsets stay in the original document.
-      const toReferences = (text) => mapMarkdownProse(text, (prose) => prose.replace(
-        /^(\*\*(?:来源：|脚注／引文：)\*\*)(?=\r?\n(?:[ \t]*\r?\n)? {0,3}\[\^[^\]\s]+\]:)/gmu,
-        (heading) => "参考文献".padEnd(heading.length)
-      ));
-      let change;
-      // The adapter keeps the standalone citation command on the embedded editor.
-      footnotes.openCitation({
-        getValue: () => toReferences(editor.getValue()),
-        posToOffset: (position) => position,
-        offsetToPos: (offset) => offset,
-        replaceRange: (insert, from, to) => { change = { insert, from, to }; },
-        setCursor: (offset) => {
-          if (!change || !this.contentEl.isConnected) return;
-          const projected = toReferences(before);
-          const result = normalizeShortcutCitationHeading(projected.slice(0, change.from) + change.insert + projected.slice(change.to));
-          const edit = minimalChange(before, result);
-          editor.replace(edit.from, edit.to, edit.insert, offset);
-          this.manualCitations = true;
-        },
-        focus() {}
-      }, this.note.file?.path ? this.note.file : null, cursor);
-      return;
-    }
     new DefinitionCitationSourceModal(this.app, definitionCitationSources(before), (source) => {
       if (!this.contentEl.isConnected || editor.getValue() !== before) return false;
       const result = insertDefinitionCitation(before, "", cursor, source);
@@ -19417,7 +19433,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
       editor.replace(result.change.from, result.change.to, result.change.insert, result.cursor);
       this.manualCitations = true;
       return true;
-    }).open();
+    }, this.bookScope?.checked ? this.bookId : "").open();
   }
 
   setDefinitionValue(value) {
