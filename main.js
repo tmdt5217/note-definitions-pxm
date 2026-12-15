@@ -7748,11 +7748,11 @@ ${issues.join("\n")}`);
         super(...arguments);
         this.activeEditorExtensions = [];
       }
-      async onload() {
+      async onload(bootstrapSettings) {
         const settings = Object.assign(
           {},
           DEFAULT_SETTINGS2,
-          await this.loadData()
+          bootstrapSettings ?? (await this.loadData())
         );
         if (!String(settings.defFolder || "").trim()) settings.defFolder = DEFAULT_DEF_FOLDER;
         injectGlobals(settings, this.app, window);
@@ -16555,7 +16555,7 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
         this.backgroundScheduler
       );
     }
-    await super.onload();
+    await super.onload(savedSettings);
     let creationsSyncActive = true;
     this.register(() => { creationsSyncActive = false; });
     this.app.workspace.onLayoutReady(() => {
@@ -22996,8 +22996,12 @@ function __ndw_isLegacyStateFile(path) {
 async function __ndw_migrateLegacyStateFiles(app) {
   const adapter = app.vault.adapter;
   try {
-    await __ndw_ensureStateFolder(adapter);
-    const files = await __ndw_listStateFiles(adapter, ["Attachments_all", "WeRead", __NDW_LEGACY_STATE_ROOT]);
+    // Check the destination concurrently with legacy discovery. Keep migration
+    // ordered before readers, including when another device adds old files.
+    const [, files] = await Promise.all([
+      adapter.exists(__NDW_STATE_ROOT).then(found => found || __ndw_ensureStateFolder(adapter)),
+      __ndw_listStateFiles(adapter, ["Attachments_all", "WeRead", __NDW_LEGACY_STATE_ROOT])
+    ]);
     for (const oldPath of files) {
       if (!__ndw_isLegacyStateFile(oldPath)) continue;
       const target = `${__NDW_STATE_ROOT}/${__ndw_stateFilename(oldPath)}`;
