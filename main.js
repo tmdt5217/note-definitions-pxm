@@ -6705,6 +6705,7 @@ ${issues.join("\n")}`);
               };
             }
           }
+          this._measureHistoryDock?.();
           const now = Date.now();
           if (now - this._lastDiagnosticsAt >= 1e3) {
             this._lastDiagnosticsAt = now;
@@ -7006,7 +7007,10 @@ ${issues.join("\n")}`);
         let focusFrame = 0;
         let searchGeneration = 0;
         let searchDisposed = false;
+        let dockObserver;
         this._disposeSearchSizing = () => {
+          dockObserver?.disconnect();
+          this._measureHistoryDock = null;
           searchDisposed = true;
           searchGeneration++;
           clearTimeout(debounceTimer);
@@ -7068,7 +7072,14 @@ ${issues.join("\n")}`);
         this._syncSearchSurfaceActions = syncSurfaceActions;
         syncSurfaceActions();
         const resultsWrap = this.contentEl.createDiv({ cls: "nd-ency-results-wrap" });
-        __ndw_mountEncyclopediaDock(this.contentEl, this.app);
+        const dock = __ndw_mountEncyclopediaDock(this.contentEl, this.app);
+        this._measureHistoryDock = () => __ndw_measureHistoryDock(resultsWrap, dock);
+        if (typeof ResizeObserver !== "undefined") {
+          dockObserver = new ResizeObserver(this._measureHistoryDock);
+          dockObserver.observe(dock);
+          dockObserver.observe(resultsWrap, { box: "border-box" });
+        }
+        this._measureHistoryDock();
         input.addEventListener("input", () => {
           clearTimeout(debounceTimer);
           const generation = ++searchGeneration;
@@ -7683,7 +7694,7 @@ ${issues.join("\n")}`);
             return;
           event.preventDefault();
           event.stopPropagation();
-          void this.app.workspace.openLinkText(linkText, sourcePath, "tab", { active: true });
+          void openDefinitionNoteLink(this.app, linkText, sourcePath, null, __ndw_legacyQuote(def.definition, linkText));
         }, true);
         const definitionDecorationClickHandler = async (e) => {
           var _a2, _b2;
@@ -18248,10 +18259,10 @@ class __NdwConflictModal extends __ndw_obsidian.Modal {
           const stripRefs = (text) => String(text || "").replace(/\s*\[\^[^\]\s]+\]/gu, "").trim();
           const sources = definitionCitationSources(incoming.citations).map((citation) => citation.source);
           if (source && !manualCitations) sources.push(source);
-          const previousSources = new Set(definitionCitationSources(previous.citations).map((citation) => normalize(citation.source)));
+          const previousSources = new Set(definitionCitationSources(previous.citations).map((citation) => __ndw_sourceIdentity(citation.source)));
           const incomingBody = stripRefs(incoming.body);
           const alreadyIncluded = incomingBody && `\n${stripRefs(previous.body)}\n`.includes(`\n${incomingBody}\n`) &&
-            sources.every((citation) => previousSources.has(normalize(citation)));
+            sources.every((citation) => previousSources.has(__ndw_sourceIdentity(citation)));
           if (alreadyIncluded && mergedAliases.length === current.aliases.length &&
               currentDefinition === storedDefinition) return null;
           return {
@@ -18478,6 +18489,11 @@ function __ndw_repairOrphanFootnotes(definition) {
   return text.replace(/\[\^([^\]\s]+)\](?!:)/gu, (marker, id) => defined.has(String(id).toLowerCase()) ? marker : "");
 }
 
+function __ndw_sourceIdentity(source) {
+  // Multiple bookmarks in the same WeRead chapter still share one source.
+  return normalize(source.replace(/微信读书《\[\[[^|\]]+#\^ndp-wr-[a-z0-9]+-[a-z0-9]+\|([^\]]+)\]\]》/gu, "微信读书《$1》"));
+}
+
 function __ndw_mergeDuplicateCitationSources(text) {
   if (!text.includes("[^")) return text;
   const { blocks } = citationStructure(text);
@@ -18486,7 +18502,7 @@ function __ndw_mergeDuplicateCitationSources(text) {
   const duplicateIds = new Map();
   const removals = [];
   for (const block of blocks) {
-    const source = normalize(text.slice(block.labelTo + 1, block.to));
+    const source = __ndw_sourceIdentity(text.slice(block.labelTo + 1, block.to));
     if (!source) continue;
     const firstId = firstBySource.get(source);
     if (firstId) {
@@ -18538,7 +18554,7 @@ function __ndw_appendContentWithSource(definition, content, source, manualCitati
   if (!body) return current;
   const sourceText = String(source || "").trim();
   const existingSource = sourceText && definitionCitationSources(existing.citations)
-    .find((entry) => normalize(entry.source) === normalize(sourceText));
+    .find((entry) => __ndw_sourceIdentity(entry.source) === __ndw_sourceIdentity(sourceText));
   const used = new Set([...current.matchAll(/\[\^([^\]\s]+)\]/gu)].map((match) => match[1].toLowerCase()));
   let number = 1;
   while (used.has(String(number))) number += 1;
@@ -19316,13 +19332,18 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.passage = passage;
     this.bookId = __ndw_bookId(note.frontmatter, highlight);
     const sourcePath = note.file?.path || "";
-    this.passageDraft = passage || { sourcePath, sourceTitle: sourcePath ? note.file.basename : "" };
+    const sourceMarker = highlight.sourceMarker || (highlight.url?.startsWith("weread://bestbookmark?") ? "wr-" + __ndw_lineFingerprint(highlight.url) : "");
+    this.passageDraft = passage || { sourcePath, sourceTitle: sourcePath ? note.file.basename : "", sourceMarker };
     this.title = String(note.frontmatter.title || note.file.basename);
     this.author = String(note.frontmatter.author || "");
     const excerpt = String(highlight.text || "").replace(/\u00AD/gu, "").trim();
     this.text = excerpt.replace(/\s+/gu, " ");
     this.blankCitationSource = Boolean(highlight.blankSource);
     this.source = this.blankCitationSource ? "" : (highlight.source || `微信读书《${this.title}》${this.author ? ` · ${this.author}` : ""} · ${highlight.chapter || "未分章"}`);
+    if (!this.blankCitationSource && sourceMarker && !highlight.source && sourcePath) {
+      const link = __ndw_passageSource({ sourcePath, sourceTitle: this.title, sourceMarker });
+      this.source = "微信读书" + link.slice(2) + (this.author ? " · " + this.author : "") + " · " + (highlight.chapter || "未分章");
+    }
     this.units = __ndw_smearUnits(this.text);
     this.passageUnits = excerpt.split(/(\s+)/u).flatMap((part) =>
       /^\s+$/u.test(part) ? [part] : __ndw_smearUnits(part)
@@ -21815,7 +21836,88 @@ function resolveDefinitionNoteLink(app, href, sourcePath) {
   return { path, file, externalVault, externalPath };
 }
 
-async function openDefinitionNoteLink(app, href, sourcePath, knownExternalPath) {
+// Stable across insertions above the excerpt. Never navigate by a stale line number.
+function __ndw_lineFingerprint(value) {
+  const text = value.trim().replace(/\s+/gu, " ");
+  if (!text) return "";
+  let a = 2166136261, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b, 33) ^ c;
+  }
+  return (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
+}
+
+function __ndw_captureLocation(editor, selection) {
+  if (!editor?.getCursor || !editor.getLine) return "";
+  const start = editor.getCursor("from");
+  if (!start) return "";
+  const first = selection.trim().split(/\r?\n/u, 1)[0];
+  const line = start.line + ((editor.getSelection?.() || "").match(/^\s*/u)?.[0].split("\n").length - 1);
+  const text = editor.getLine(line);
+  if (first && text?.includes(first)) return __ndw_lineFingerprint(text);
+  return __ndw_findSelectedLine(editor.getValue?.() || "", first);
+}
+
+function __ndw_findSelectedLine(raw, selection) {
+  const quote = selection.trim().split(/\r?\n/u, 1)[0];
+  const index = __ndw_sourceLine(raw, "", quote);
+  return index < 0 ? "" : __ndw_lineFingerprint(raw.split(/\r?\n/u)[index]);
+}
+
+function __ndw_sourceLine(text, marker, quote) {
+  let found = -1;
+  const lines = text.split(/\r?\n/u);
+  const needle = quote?.trim().replace(/\s+/gu, " ");
+  if (!marker && !needle) return -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = marker?.startsWith("wr-")
+      ? line.includes("weread://bestbookmark?") && __ndw_parseHighlights(line).some(h => "wr-" + __ndw_lineFingerprint(h.url) === marker)
+      : marker ? __ndw_lineFingerprint(line) === marker
+      : line.replace(/\s+/gu, " ").includes(needle);
+    if (!match) continue;
+    if (found !== -1) return -1;
+    found = i;
+  }
+  return found;
+}
+
+function __ndw_legacyQuote(markdown, href) {
+  if (!markdown || href.includes("#")) return "";
+  const { body, citations } = splitDefinitionCitations(markdown, false);
+  const sources = __ndw_citationSources(citations);
+  if (sources.length !== 1) return "";
+  const { source, id } = sources[0];
+  if (!source.startsWith("笔记《[[") || source.slice(5).split(/[|\]]/u)[0] !== href) return "";
+  const lines = body.split(/\r?\n/u).filter(line => line.includes("[^" + id + "]"));
+  if (lines.length !== 1) return "";
+  const quote = lines[0].replace(/\[\^[^\]]+\]/gu, "").replace(/^\s*[-*+]\s+/u, "").replace(/[⟦⟧]/gu, "").trim();
+  return quote.length >= 6 && !quote.includes("＿＿") ? quote : "";
+}
+
+async function __ndw_openAtSource(app, file, marker, quote) {
+  let line = -1;
+  try {
+    const open = app.workspace.getLeavesOfType("markdown").find(leaf =>
+      leaf.view.file?.path === file.path && leaf.view.getMode?.() === "source" && leaf.view.editor);
+    const text = open?.view.editor.getValue() ?? await app.vault.cachedRead(file);
+    line = __ndw_sourceLine(text, marker, quote);
+  } catch { /* A missing location must not prevent opening the note. */ }
+  const leaf = app.workspace.getLeaf("tab");
+  await leaf.openFile(file, line < 0 ? { active: true } : { active: true, eState: { line } });
+  if (line < 0 || leaf.view?.file?.path !== file.path || leaf.view.getMode?.() !== "source") return;
+  const editor = leaf.view.editor;
+  if (!editor || __ndw_sourceLine(editor.getLine(line) || "", marker, quote) !== 0) return;
+  const pos = { line, ch: 0 };
+  editor.setCursor(pos);
+  editor.scrollIntoView({ from: pos, to: pos }, true);
+}
+
+async function openDefinitionNoteLink(app, href, sourcePath, knownExternalPath, quote = "") {
+  const marker = href.match(/#\^ndp-((?:wr-)?[a-z0-9]+-[a-z0-9]+)$/u)?.[1];
+  if (marker) href = href.split("#")[0];
   try {
     const { path, file, externalVault, externalPath } = resolveDefinitionNoteLink(app, href, sourcePath);
     const target = file?.path && !/^file:/iu.test(file.path) ? null : externalPath || knownExternalPath;
@@ -21823,7 +21925,8 @@ async function openDefinitionNoteLink(app, href, sourcePath, knownExternalPath) 
       if (externalVault.openExternalInNewTab) await externalVault.openExternalInNewTab(target, app.workspace.activeLeaf);
       else await externalVault.openExternalMd(target);
     } else if (file) {
-      await app.workspace.openLinkText(href, sourcePath, "tab", { active: true });
+      if (marker || quote) await __ndw_openAtSource(app, file, marker, quote);
+      else await app.workspace.openLinkText(href, sourcePath, "tab", { active: true });
     } else {
       new __ndw_obsidian.Notice(`找不到链接目标：${path}`);
     }
@@ -21832,7 +21935,7 @@ async function openDefinitionNoteLink(app, href, sourcePath, knownExternalPath) 
   }
 }
 
-function bindDefinitionNoteLinks(app, root, sourcePath) {
+function bindDefinitionNoteLinks(app, root, sourcePath, markdown) {
   for (const anchor of root.querySelectorAll("a.internal-link, a.external-link")) {
     const href = anchor.getAttribute("data-href") || anchor.getAttribute("href");
     const externalPath = anchor.getAttribute("data-ev-abs");
@@ -21845,7 +21948,7 @@ function bindDefinitionNoteLinks(app, root, sourcePath) {
     anchor.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      void openDefinitionNoteLink(app, href, sourcePath, externalPath);
+      void openDefinitionNoteLink(app, href, sourcePath, externalPath, __ndw_legacyQuote(markdown, href));
     });
   }
 }
@@ -21867,7 +21970,7 @@ function __ndw_renderMarkdown(app, markdown, target, sourcePath = "", component 
         if (!target.isConnected || staging.parentNode !== target) return;
         __ndw_renderNdMarkers(staging);
         moveDefinitionSourceDivider(staging);
-        bindDefinitionNoteLinks(app, staging, sourcePath);
+        bindDefinitionNoteLinks(app, staging, sourcePath, markdown);
         decorate?.(staging);
         if (decorate === __ndw_underlineAnswers && markdown.includes("＿＿＿＿")) __ndw_underlineBlanks(staging);
         target.empty();
@@ -25087,7 +25190,8 @@ function __ndw_passageSource(entry) {
   if (!entry.sourcePath) return "";
   const target = entry.sourcePath.replace(/\.md$/iu, "");
   const label = (entry.sourceTitle || target.split("/").pop()).replace(/[|\]\r\n]/gu, " ");
-  return `笔记《[[${target === label ? target : `${target}|${label}`}]]》`;
+  const dest = entry.sourceMarker ? target + "#^ndp-" + entry.sourceMarker : target;
+  return `笔记《[[${dest === label ? dest : `${dest}|${label}`}]]》`;
 }
 
 function __ndw_passageCitation(body, source) {
@@ -25233,11 +25337,17 @@ function __ndw_editPassageCard(app, deck, entry, onUpdate, onClose) {
   });
 }
 
-function __ndw_openPassageCapture(plugin, card, onDone = () => {}) {
+async function __ndw_openPassageCapture(plugin, card, onDone = () => {}) {
   const file = plugin.app.vault.getAbstractFileByPath(card.sourcePath);
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
   const note = { file: file || { path: card.sourcePath, basename: card.sourceTitle }, frontmatter };
-  const source = __ndw_noteSmearSource(note);
+  if (!card.sourceMarker && file && !card.id) {
+    try {
+      const raw = await plugin.app.vault.cachedRead(file);
+      card.sourceMarker = __ndw_findSelectedLine(raw, card.body);
+    } catch { /* Keep the note-level link. */ }
+  }
+  const source = __ndw_noteSmearSource(note, card.sourceMarker);
   new __NdwSmearModal(plugin, note, { text: card.body, chapter: "笔记选中", source }, onDone, card).open();
 }
 
@@ -25252,7 +25362,8 @@ function __ndw_selectedPassage(view, editor = view?.editor) {
     container.appendChild(selection.getRangeAt(0).cloneContents());
     body = String(__ndw_obsidian.htmlToMarkdown?.(container.innerHTML) || selection.toString()).trim();
   }
-  return body.trim() ? { body, sourcePath: file.path, sourceTitle: file.basename, citation: true } : null;
+  const sourceMarker = view.getMode?.() === "preview" ? "" : __ndw_captureLocation(editor, body);
+  return body.trim() ? { body, sourcePath: file.path, sourceTitle: file.basename, sourceMarker, citation: true } : null;
 }
 
 class __NdwPassageCardsView extends __ndw_obsidian.ItemView {
@@ -26227,15 +26338,17 @@ function __ndw_smearFromEditor(app, plugin, editor, view, selected = String(edit
   }
   const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter || {};
   const note = { file, frontmatter };
-  const highlight = { text: selected, chapter: "笔记选中", source: __ndw_noteSmearSource(note) };
+  const sourceMarker = __ndw_captureLocation(editor, selected);
+  const highlight = { text: selected, chapter: "笔记选中", sourceMarker, source: __ndw_noteSmearSource(note, sourceMarker) };
   __ndw_openSmear(plugin, note, highlight);
 }
 
-function __ndw_noteSmearSource({ file, frontmatter }) {
+function __ndw_noteSmearSource({ file, frontmatter }, sourceMarker = "") {
   const title = String(frontmatter.title || file.basename || "未命名笔记");
   const author = String(frontmatter.author || "");
   const linkTitle = title.replace(/[|\]]/gu, " ");
   const linkBase = String(file.basename || String(file.path || "").split("/").pop().replace(/\.md$/iu, "")).replace(/[|\]]/gu, " ");
+  if (sourceMarker) return __ndw_passageSource({ sourcePath: file.path, sourceTitle: linkTitle, sourceMarker }) + (author ? " · " + author : "");
   const sourceLink = linkBase === linkTitle ? `[[${linkBase}]]` : `[[${linkBase}|${linkTitle}]]`;
   return `笔记《${sourceLink}》${author ? ` · ${author}` : ""}`;
 }
@@ -26311,6 +26424,16 @@ function __ndw_mountEncyclopediaDock(host, app) {
     button.createSpan({ text: title });
     button.addEventListener("click", () => void open(app));
   }
+  return dock;
+}
+
+function __ndw_measureHistoryDock(wrap, dock) {
+  const bar = dock.getBoundingClientRect();
+  if (!bar.height) return;
+  const bounds = wrap.getBoundingClientRect();
+  const inset = Math.max(0, Math.ceil(bounds.bottom - bar.top));
+  const key = "--ndw-history-dock-inset";
+  if (wrap.style.getPropertyValue(key) !== inset + "px") wrap.style.setProperty(key, inset + "px");
 }
 
 function __ndw_installEncyclopediaButton(app) {
@@ -28680,6 +28803,14 @@ async function __ndw_openDictionaryProtocol(app, params) {
       __ndw_closePopoverOutside(event);
     }, true);
     this.registerDomEvent(document, "click", (event) => {
+      const link = event.target?.closest?.("a.internal-link");
+      const href = link?.getAttribute("data-href") || link?.getAttribute("href");
+      if (!event.defaultPrevented && href && /#\^ndp-(?:wr-)?[a-z0-9]+-[a-z0-9]+$/u.test(href)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void openDefinitionNoteLink(this.app, href, this.app.workspace.getActiveFile()?.path || "");
+        return;
+      }
       const term = event.target?.closest?.(".ndw-book-term[data-ndw-book-word]");
       if (!term) return;
       const selection = term.ownerDocument.getSelection();

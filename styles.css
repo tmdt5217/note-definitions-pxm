@@ -964,15 +964,14 @@ body.is-mobile .nd-ency-def-container {
 	grid-template-rows: minmax(0, 1fr);
 	gap: 12px;
 }
+/* Both lists end above the dock. Keyboard and toolbar overlap the same space. */
 .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
+	box-sizing: border-box;
 	overflow: hidden;
-	padding-bottom: 0 !important;
+	padding-bottom: var(--ndw-history-dock-inset, 0px) !important;
 }
-/* History lists already own their 16px end spacing. Reserve only actual
-   obstruction here. The keyboard covers the home-indicator safe area, so that
-   inset must not continue reducing the list viewport while typing. */
 body.is-mobile .nd-ency-results-wrap:has(> .nd-ency-history-columns) {
-	padding-bottom: max(var(--nd-ency-bottom-obstruction, 0px), max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--keyboard-height, 0px)))) !important;
+	padding-bottom: max(var(--ndw-history-dock-inset, 0px), var(--nd-ency-bottom-obstruction, 0px), calc(env(safe-area-inset-bottom, 0px) - var(--keyboard-height, 0px))) !important;
 	scroll-padding-bottom: 0;
 }
 .nd-ency-visited-column,
