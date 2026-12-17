@@ -1,3 +1,10 @@
+# Note-Definitions_PXM 0.44.45
+
+- 启动优化：旧状态文件目录扫描与设置读取并行；词典索引元数据提前预读，缩短等待；新增命令「查看 ND 启动耗时」显示各阶段耗时。
+- 支持“仅手动链接”模式（manualLinkOnly）：跳过核心词典的自动索引、和解与刷新；该模式下的 manualLinkOnlyCoreFolder 也会被当作词典来源目录。
+- 修复列表缩进中的脚注/引文识别（不再被误判为代码块），插入引文判断同步更新。
+- IndexedDB 引用索引的事务等待与请求结果合并处理，减少等待。
+
 # Note-Definitions_PXM 0.44.43
 
 - 插件 onload 支持直接接收启动设置（bootstrapSettings），避免重复读取配置。

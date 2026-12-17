@@ -7748,7 +7748,7 @@ ${issues.join("\n")}`);
         super(...arguments);
         this.activeEditorExtensions = [];
       }
-      async onload(bootstrapSettings) {
+      async onload(bootstrapSettings, legacyScan) {
         const settings = Object.assign(
           {},
           DEFAULT_SETTINGS2,
@@ -7757,7 +7757,9 @@ ${issues.join("\n")}`);
         if (!String(settings.defFolder || "").trim()) settings.defFolder = DEFAULT_DEF_FOLDER;
         injectGlobals(settings, this.app, window);
         window.__ndwSkipBaseIndex = false;
-        await __ndw_migrateLegacyStateFiles(this.app);
+        const migrationStart = ndNow();
+        await __ndw_migrateLegacyStateFiles(this.app, legacyScan);
+        this.ndStartup["旧文件检查与迁移额外等待"] = ndNow() - migrationStart;
         this.registerEvent(this.app.workspace.on("note-definitions-changed", () => {
           if (window.__ndwSkipTermIndexInvalidate) return;
           if (window.__ndwSharedTermIndex) window.__ndwSharedTermIndex.__ready = null;
@@ -9857,7 +9859,41 @@ function linkRanges(text) {
   }
   return ranges;
 }
+// Resolve indentation relative to list content. A tab under "- " can
+// start a child item, while the same tab outside a list starts code.
+function citationListLines(text) {
+  const lines = new Set(), levels = [0];
+  let offset = 0, fence = "";
+  for (const raw of text.split(/(?<=\n)/u)) {
+    const start = offset;
+    offset += raw.length;
+    const line = raw.trimStart();
+    if (!line) continue;
+    let indent = 0;
+    for (const ch of raw.slice(0, raw.length - line.length))
+      indent += ch === "\t" ? 4 - indent % 4 : 1;
+    while (levels.length > 1 && indent < levels[levels.length - 1]) {
+      levels.pop();
+      fence = "";
+    }
+    if (fence) {
+      if (line.startsWith(fence) && [...line.trim()].every(ch => ch === fence[0])) fence = "";
+      continue;
+    }
+    if (indent >= levels[levels.length - 1] + 4) continue;
+    const item = /^(?:[-+*]|\d{1,9}[.)])([ \t]+)/u.exec(line);
+    if (item) {
+      const width = item[0].length - item[1].length;
+      levels.push(indent + width + (item[1].length > 4 ? 1 : item[1].length));
+    }
+    const delimiter = /^(?:```+|~~~+)/u.exec(line.slice(item?.[0].length || 0));
+    if (delimiter) fence = delimiter[0];
+    else if (levels.length > 1) lines.add(start);
+  }
+  return lines;
+}
 function citationStructure(text) {
+  let listLines;
   const blocks = [], markers = [];
   mapMarkdownProse(text, (prose, base) => {
     const links = linkRanges(prose);
@@ -9866,7 +9902,7 @@ function citationStructure(text) {
         continue;
       const from = base + match.index, to = from + match[0].length;
       const line = text.lastIndexOf("\n", from - 1) + 1;
-      if (/^(?: {4}|\t)/u.test(text.slice(line, from)))
+      if (/^(?: {4}|\t)/u.test(text.slice(line, from)) && !(listLines ??= citationListLines(text)).has(line))
         continue;
       const id = match[1].toLowerCase();
       if (/^ {0,3}$/u.test(text.slice(line, from)) && text[to] === ":") {
@@ -10343,7 +10379,8 @@ function canInsertDefinitionCitation(body, offset) {
   const lineStart = body.lastIndexOf("\n", offset - 1) + 1;
   const lineEnd = body.indexOf("\n", offset);
   const line = body.slice(lineStart, lineEnd < 0 ? body.length : lineEnd);
-  if (/^(?: {4}|\t| {0,3}\[\^[^\]]+\]:)/u.test(line))
+  if (/^ {0,3}\[\^[^\]]+\]:/u.test(line) ||
+      (/^(?: {4}|\t)/u.test(line) && !citationListLines(body).has(lineStart)))
     return false;
   let allowed = body.length === 0;
   mapMarkdownProse(body, (prose, base) => {
@@ -11976,15 +12013,25 @@ var PersistentIndexController = class {
       throw error;
     }
   }
-  async open() {
-    this.setState({ phase: "opening" });
+  async readStartupMetadata() {
     try {
       await this.index.open();
-      const sourceScope = this.currentSourceScope();
-      const [reconciliationComplete, storedSourceScope] = await Promise.all([
+      const values = await Promise.all([
         this.index.getMeta("reconciliationComplete"),
         this.index.getMeta("sourceScope")
       ]);
+      return { values };
+    } catch (error) {
+      return { error };
+    }
+  }
+  async open(prefetched) {
+    this.setState({ phase: "opening" });
+    try {
+      const result = await (prefetched ?? this.readStartupMetadata());
+      if ("error" in result) throw result.error;
+      const [reconciliationComplete, storedSourceScope] = result.values;
+      const sourceScope = this.currentSourceScope();
       this.servableSourceScope = reconciliationComplete === true && storedSourceScope === sourceScope ? sourceScope : null;
       this.setState({ phase: "reconciling" });
       this.queueReconcile(500);
@@ -12015,7 +12062,7 @@ var PersistentIndexController = class {
     this.setState({ phase: "closed" });
   }
   queueReconcile(delay = 250) {
-    if (window.__ndwSkipBaseIndex) return;
+    if (window.__ndwSkipBaseIndex || window.NoteDefinition?.settings?.manualLinkOnly === true) return;
     if (this.state.phase === "closed" || this.state.phase === "opening") {
       this.queuedReconcile = true;
       return;
@@ -12030,6 +12077,7 @@ var PersistentIndexController = class {
     }, delay);
   }
   async reconcile(options = {}) {
+    if (window.NoteDefinition?.settings?.manualLinkOnly === true) return;
     var _a, _b;
     if (this.fileWork)
       await this.fileWork;
@@ -12194,6 +12242,7 @@ var PersistentIndexController = class {
     );
   }
   getIndexedFilePathBatch(afterPath, limit = 500) {
+    if (this.state.phase === "closed" || window.NoteDefinition?.settings?.manualLinkOnly === true) return Promise.resolve([]);
     return this.index.getIndexedFilePathBatch(afterPath, limit);
   }
   getState() {
@@ -12205,6 +12254,7 @@ var PersistentIndexController = class {
    * so the indexed entry remains searchable immediately after a save.
    */
   async refreshFile(filePath) {
+    if (this.state.phase === "closed" || window.NoteDefinition?.settings?.manualLinkOnly === true) return;
     this.dirtyPaths.delete(filePath);
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (!(file instanceof import_obsidian4.TFile) || file.extension !== "md" || !this.isDefinitionSourcePath(file.path)) {
@@ -16403,7 +16453,8 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
   }
   async onload() {
     var _a, _b;
-    const savedSettings = await this.loadData() || {};
+    const legacyScan = this.ndMeasureStartup("旧文件目录检查", () => __ndw_scanLegacyFolders(this.app.vault.adapter));
+    const savedSettings = await this.ndMeasureStartup("读取设置", () => this.loadData()) || {};
     const bootstrapPolicy = resolveScalabilityPolicy(savedSettings);
     const creations = new RecentCreations(savedSettings.recentCreatedDefinitions, undefined, savedSettings.recentCreationRemovals);
     let historySave = Promise.resolve();
@@ -16555,7 +16606,16 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
         this.backgroundScheduler
       );
     }
-    await super.onload(savedSettings);
+    // Only prefetch raw metadata. Interpret scope and schedule reconciliation
+    // at the original point, after globals and vault listeners are installed.
+    const indexBoot = savedSettings.manualLinkOnly === true ? null : this.ndMeasureStartup("词典数据库与元数据", () => this.persistentIndex.readStartupMetadata());
+    try {
+      await super.onload(savedSettings, legacyScan);
+    } catch (error) {
+      await indexBoot;
+      this.persistentIndex.close();
+      throw error;
+    }
     let creationsSyncActive = true;
     this.register(() => { creationsSyncActive = false; });
     this.app.workspace.onLayoutReady(() => {
@@ -16878,8 +16938,10 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
       );
     }
     window.__ndwSkipBaseIndex = false;
-    if (!window.__ndwSkipBaseIndex) {
-      await this.persistentIndex.open();
+    if (indexBoot && !window.__ndwSkipBaseIndex) {
+      const indexWait = ndNow();
+      await this.persistentIndex.open(indexBoot);
+      this.ndStartup["词典索引额外等待"] = ndNow() - indexWait;
       await ((_a = this.persistentNoteTitleIndex) == null ? void 0 : _a.open());
     }
     if (bootstrapPolicy.enabled) {
@@ -22993,14 +23055,29 @@ function __ndw_isLegacyStateFile(path) {
     /^nd-weread-(?:progress(?:-[\w.-]+)?|card-progress|smear-counts-[\w.-]+|highlight-favorites|random-exclusions)\.(?:md|json)$/u.test(name);
 }
 
-async function __ndw_migrateLegacyStateFiles(app) {
+async function __ndw_scanLegacyFolders(adapter) {
+  // Read-only until settings have loaded. Avoid a separate exists round trip
+  // for each directory on the normal path. Missing folders are optional.
+  try {
+    const groups = await Promise.all(["Attachments_all", "WeRead", __NDW_LEGACY_STATE_ROOT].map(async folder => {
+      try { return (await adapter.list(folder)).files.filter(__ndw_isLegacyStateFile); }
+      catch (error) {
+        if (await adapter.exists(folder)) throw error;
+        return [];
+      }
+    }));
+    return groups.flat();
+  } catch (error) {
+    console.warn("[note-definitions] legacy discovery failed", error);
+    return [];
+  }
+}
+async function __ndw_migrateLegacyStateFiles(app, scan) {
   const adapter = app.vault.adapter;
   try {
-    // Check the destination concurrently with legacy discovery. Keep migration
-    // ordered before readers, including when another device adds old files.
     const [, files] = await Promise.all([
       adapter.exists(__NDW_STATE_ROOT).then(found => found || __ndw_ensureStateFolder(adapter)),
-      __ndw_listStateFiles(adapter, ["Attachments_all", "WeRead", __NDW_LEGACY_STATE_ROOT])
+      scan ?? __ndw_scanLegacyFolders(adapter)
     ]);
     for (const oldPath of files) {
       if (!__ndw_isLegacyStateFile(oldPath)) continue;
@@ -27514,7 +27591,7 @@ function __ndwIsDefinitionPath(path) {
   const settings = window.NoteDefinition?.settings;
   const def = String(settings?.defFolder || "Attachments_all/definition folder").trim().replace(/\/+$/u, "");
   const core = String(settings?.coreDefFolder || "Attachments_all/core definitions").trim().replace(/\/+$/u, "");
-  return (def && (value === def || value.startsWith(`${def}/`))) || (core && (value === core || value.startsWith(`${core}/`)));
+  return [def, core, settings?.manualLinkOnly ? settings.manualLinkOnlyCoreFolder : null].some(root => root && (value === root || value.startsWith(`${root}/`)));
 }
 
 function __ndwRefWordsFromText(text) {
@@ -27546,19 +27623,15 @@ function __ndwOpenRefDb() {
 
 async function __ndwRefGet(db, path) {
   const tx = db.transaction(ND_REF_STORE, "readonly");
-  const done = txDone(tx);
+  const done = transactionDone(tx);
   const request = tx.objectStore(ND_REF_STORE).get(path);
-  const value = await new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result || null);
-    request.onerror = () => reject(request.error);
-  });
-  await done;
+  const [value] = await Promise.all([requestResult(request).then(result => result || null), done]);
   return value;
 }
 
 async function __ndwRefPut(db, record) {
   const tx = db.transaction(ND_REF_STORE, "readwrite");
-  const done = txDone(tx);
+  const done = transactionDone(tx);
   tx.objectStore(ND_REF_STORE).put(record);
   await done;
   __ndwRefKnownPaths.add(record.path);
@@ -27566,7 +27639,7 @@ async function __ndwRefPut(db, record) {
 
 async function __ndwRefDelete(db, path) {
   const tx = db.transaction(ND_REF_STORE, "readwrite");
-  const done = txDone(tx);
+  const done = transactionDone(tx);
   tx.objectStore(ND_REF_STORE).delete(path);
   await done;
   __ndwRefKnownPaths.delete(path);
@@ -27594,14 +27667,10 @@ async function __ndwEnsureRefIndex(app, { force = false } = {}) {
     const files = app.vault.getMarkdownFiles().filter((file) => !__ndwIsDefinitionPath(file.path));
     const live = new Set(files.map((file) => file.path));
     const tx = db.transaction(ND_REF_STORE, "readonly");
-    const done = txDone(tx);
+    const done = transactionDone(tx);
     const store = tx.objectStore(ND_REF_STORE);
     const keysRequest = store.getAllKeys();
-    const keys = await new Promise((resolve, reject) => {
-      keysRequest.onsuccess = () => resolve(keysRequest.result || []);
-      keysRequest.onerror = () => reject(keysRequest.error);
-    });
-    await done;
+    const [keys] = await Promise.all([requestResult(keysRequest).then(result => result || []), done]);
     for (const path of keys) {
       if (live.has(path)) __ndwRefKnownPaths.add(path);
       else await __ndwRefDelete(db, path);
@@ -27637,14 +27706,10 @@ async function __ndwRefFilesForWords(app, words) {
     const paths = new Set();
     for (const word of unique) {
       const tx = db.transaction(ND_REF_STORE, "readonly");
-      const done = txDone(tx);
+      const done = transactionDone(tx);
       const index = tx.objectStore(ND_REF_STORE).index("words");
       const request = index.getAll(word);
-      const rows = await new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-      });
-      await done;
+      const [rows] = await Promise.all([requestResult(request).then(result => result || []), done]);
       for (const row of rows) if (!__ndwIsDefinitionPath(row.path)) paths.add(row.path);
     }
     return [...paths];
@@ -28510,6 +28575,13 @@ async function __ndw_openDictionaryProtocol(app, params) {
   if (!PluginClass || PluginClass.__wereadEntryPatched) return;
   const originalOnload = PluginClass.prototype.onload;
   PluginClass.prototype.onload = async function () {
+    const startupStart = ndNow();
+    this.ndStartup = {};
+    this.ndMeasureStartup = async (label, work) => {
+      const start = ndNow();
+      try { return await work(); }
+      finally { this.ndStartup[label] = ndNow() - start; }
+    };
     await originalOnload.apply(this, arguments);
     if (__ndw_obsidian.Platform.isMobile) this.register(__ndw_installInputViewport(document));
     window.__ndwCardStateApp = this.app;
@@ -29032,6 +29104,21 @@ async function __ndw_openDictionaryProtocol(app, params) {
         });
       });
     }));
+    this.addCommand({
+      id: "show-nd-startup-timing",
+      name: "查看 ND 启动耗时",
+      callback: () => {
+        const modal = new __ndw_obsidian.Modal(this.app);
+        modal.titleEl.setText("ND 启动耗时");
+        const rows = { "插件初始化总计": this.ndStartupTotal, ...this.ndStartup };
+        for (const [label, time] of Object.entries(rows))
+          modal.contentEl.createEl("p", { text: label + "  " + Math.round(time) + " ms" });
+        modal.contentEl.createEl("small", { text: "部分任务并行执行，耗时不能相加。总计从 onload 开始，不含 Obsidian 读取和解析插件脚本的时间。" });
+        modal.open();
+      }
+    });
+    if (window.NoteDefinition?.settings?.manualLinkOnly === true) this.ndStartup["核心词典自动索引（已停用）"] = 0;
+    this.ndStartupTotal = ndNow() - startupStart;
   };
   PluginClass.__wereadEntryPatched = true;
 })();
