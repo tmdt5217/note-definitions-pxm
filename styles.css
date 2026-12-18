@@ -4315,19 +4315,19 @@ body.is-mobile .ndw-all-terms-list {
 }
 
 
-/* Desktop Edit Definition: keep the outer modal size, remove inner dead space, let inputs use it. */
+/* Desktop definition dialogs grow with the text. The bounded CM scroller above handles long entries. */
 @media (min-width: 769px) and (pointer: fine) {
-  .modal:has(.nd-definition-form-layout) {
+  body:not(.is-mobile) .modal:has(.modal-content.nd-definition-form-layout) {
+    height: auto !important;
+    min-height: 0 !important;
     padding-left: 4px !important;
     padding-right: 4px !important;
   }
-  .modal:has(.nd-definition-form-layout) .modal-content.nd-definition-form-layout {
-    display: flex !important;
-    flex-direction: column !important;
-    height: 100% !important;
-    max-height: none !important;
+  body:not(.is-mobile) .modal .modal-content.nd-definition-form-layout {
+    height: auto !important;
     min-height: 0;
-    overflow: hidden !important;
+    flex: 0 1 auto !important;
+    overflow-y: auto !important;
     padding: 6px 8px 8px !important;
     box-sizing: border-box !important;
   }
@@ -4345,32 +4345,9 @@ body.is-mobile .ndw-all-terms-list {
   .nd-definition-form-layout > textarea.edit-modal-aliases {
     margin-bottom: 2px;
   }
-  .nd-definition-form-layout .nd-definition-markdown-editor {
-    flex: 1 1 auto !important;
-    min-height: var(--nd-definition-min-height) !important;
-    max-height: none !important;
+  body:not(.is-mobile) .modal-content.nd-definition-form-layout .nd-definition-markdown-editor {
+    flex: 0 0 auto !important;
     margin-bottom: 4px;
-  }
-  .nd-definition-form-layout .nd-definition-markdown-editor .markdown-source-view,
-  .nd-definition-form-layout .nd-definition-markdown-editor .cm-editor {
-    height: 100% !important;
-    min-height: 0 !important;
-    max-height: none !important;
-  }
-  .nd-definition-form-layout .nd-definition-markdown-editor .cm-scroller {
-    height: 100% !important;
-    min-height: 0 !important;
-    max-height: none !important;
-    overflow-y: auto !important;
-  }
-  .nd-definition-form-layout .nd-definition-markdown-editor .cm-content {
-    min-height: 100% !important;
-  }
-  .nd-definition-form-layout textarea.edit-modal-textarea {
-    flex: 1 1 auto;
-    min-height: var(--nd-definition-min-height);
-    max-height: none;
-    height: auto;
   }
   .nd-definition-form-layout .edit-modal-actions {
     margin-top: 4px;
