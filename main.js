@@ -13005,6 +13005,7 @@ var ShardedDefinitionWriter = class {
       throw new ShardWriteConflictError(path);
     const updatesByKey = /* @__PURE__ */ new Map();
     for (const update of updates) {
+      if (update.source.readerVerify) await update.source.readerVerify();
       const sourceKey = normalizeDefinitionKey(update.source.word);
       const candidate = this.cleanDefinition(update.definition);
       if (!sourceKey || normalizeDefinitionKey(candidate.word) !== sourceKey)
@@ -13060,6 +13061,7 @@ var ShardedDefinitionWriter = class {
   }
   async deleteOnce(source) {
     const sourceShard = await this.readShard(source.path);
+    if (source.readerVerify) await source.readerVerify();
     if (!sourceShard)
       throw new ShardWriteConflictError(source.path);
     const sourceKey = normalizeDefinitionKey(source.word);
@@ -16967,13 +16969,14 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
       });
     }
     window.NoteDefinition.shardedDefinitions = {
-      add: async (definition) => {
+      add: async (definition,readerPlugin) => {
         if (window.NoteDefinition.settings.scalabilityMode !== true || window.NoteDefinition.settings.deterministicShardingMode !== true)
           throw new Error(
             "\u786E\u5B9A\u6027\u54C8\u5E0C\u5206\u7247\u9700\u8981\u5148\u542F\u7528\u767E\u4E07\u8BCD\u6761\u6A21\u5F0F\u548C\u786E\u5B9A\u6027\u54C8\u5E0C\u5206\u7247\u8BBE\u7F6E\u3002"
           );
         const writeStartedAt = ndNow();
         const result = await shardedWriter.add(definition);
+        if(readerPlugin!==this)this.ndNativeWrite?.(definition.word);
         ndRecord("shard.write", ndNow() - writeStartedAt);
         const indexStartedAt = ndNow();
         await this.refreshWrittenShardPaths([result.path]);
@@ -16987,6 +16990,7 @@ var NoteDefinitionsPXM = class extends LegacyPlugin {
             "\u786E\u5B9A\u6027\u54C8\u5E0C\u5206\u7247\u9700\u8981\u5148\u542F\u7528\u767E\u4E07\u8BCD\u6761\u6A21\u5F0F\u548C\u786E\u5B9A\u6027\u54C8\u5E0C\u5206\u7247\u8BBE\u7F6E\u3002"
           );
         const result = await shardedWriter.rename(source, definition);
+        this.ndNativeWrite?.(definition.word);
         try {
           await globalThis.__noteDefinitionsPXMScalability?.renameCreation?.(source.word, definition.word);
         } catch (error) {
@@ -17412,6 +17416,28 @@ function __ndw_aliases(value) {
   return out;
 }
 
+function __ndw_readerLink(url) {
+  if (typeof url !== "string") return null;
+  const m = /^ndreader:\/\/read\?book=([a-f0-9]{64})&page=(\d{1,6})&pos=(\d{1,9})&length=(\d{1,9})&mark=([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(&kind=thought)?$/u.exec(url);
+  if (!m) return null;
+  return {bookId:"nd-"+m[1],chapterUid:m[2],rangeStart:m[3],rangeEnd:String(Number(m[3])+Number(m[4])),
+    mark:m[5],thought:!!m[6],url};
+}
+function __ndw_coverURL(app,note) {
+  const cover=String(note.frontmatter.cover || "");
+  if (note.frontmatter.doc_type !== "ndreader-highlights-reviews") return cover;
+  if (!/^Attachments_all\/NDReader\/封面\/[a-f0-9]{64}\.jpg$/u.test(cover)) return "";
+  const file=app.vault.getAbstractFileByPath(cover);
+  return file ? app.vault.getResourcePath(file) : "";
+}
+function __ndw_origin(note) {
+  const fm=note?.frontmatter;
+  if (fm?.doc_type==="ndreader-highlights-reviews" || __ndw_readerLink(note?.url)) return "ND 阅读";
+  return "微信读书";
+}
+function __ndw_readerText(text) {
+  return text.replace(/<br>/gu,"\n").replace(/&#(33|42|91|92|93|95|96);/gu,(_,n)=>String.fromCharCode(Number(n))).replace(/&lt;/gu,"<").replace(/&amp;/gu,"&");
+}
 function __ndw_parseHighlights(content) {
   const out = [];
   const seen = new Set();
@@ -17420,6 +17446,14 @@ function __ndw_parseHighlights(content) {
     const heading = /^##\s+(.+?)\s*$/u.exec(line);
     if (heading) {
       chapter = heading[1].trim();
+      continue;
+    }
+    const reader = /^>\s*(📌|💭)\s*\[(.*?)\]\(<(ndreader:\/\/read\?[^>]+)>\)$/u.exec(line);
+    if (reader) {
+      const data=__ndw_readerLink(reader[3]);
+      if (!data || data.thought !== (reader[1]==="💭") || seen.has(data.url)) continue;
+      seen.add(data.url);
+      out.push({...data,chapter:__ndw_readerText(chapter),line:lineNumber,text:__ndw_readerText(reader[2])});
       continue;
     }
     const match = /^>\s*📌\s*\[(.*?)\]\(<weread:\/\/bestbookmark\?([^>]+)>\)/u.exec(line);
@@ -17451,6 +17485,7 @@ function __ndw_originalUrl(item) {
   if (!item) return "";
   // Old favorites retain the exact selection coordinates in their key.
   let url = item.url;
+  if (__ndw_readerLink(url)) return url;
   if (!url && typeof item.key === "string") {
     const fields = item.key.split("\u0000", 2)[1]?.split(":");
     if (fields?.length !== 4) return "";
@@ -17467,9 +17502,10 @@ function __ndw_originalUrl(item) {
 function __ndw_originalLink(parent, item, label, cls) {
   const href = __ndw_originalUrl(item);
   if (!href) return parent.createSpan({ cls, text: label });
+  const origin = __ndw_origin(item);
   const link = parent.createEl("a", {
     cls: cls + " ndw-original-link", text: label + " ↗",
-    attr: { href, target: "_blank", rel: "noopener noreferrer", title: "打开微信读书原文", "aria-label": label + "，打开微信读书原文" }
+    attr: { href, target: "_blank", rel: "noopener noreferrer", title: "打开" + origin + "原文", "aria-label": label + "，打开" + origin + "原文" }
   });
   link.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -17478,7 +17514,7 @@ function __ndw_originalLink(parent, item, label, cls) {
     try { shell = require("electron").shell; } catch { return; }
     if (!shell?.openExternal) return;
     event.preventDefault();
-    void shell.openExternal(href).catch(() => new __ndw_obsidian.Notice("无法打开原文，请确认已安装微信读书。"));
+    void shell.openExternal(href).catch(() => new __ndw_obsidian.Notice("无法打开原文，请确认已安装" + origin + "。"));
   });
   return link;
 }
@@ -17487,7 +17523,9 @@ function __ndw_scanNotes(app) {
   const notes = [];
   for (const file of app.vault.getMarkdownFiles()) {
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
-    if (frontmatter?.doc_type !== "weread-highlights-reviews") continue;
+    if (frontmatter?.doc_type === "ndreader-highlights-reviews") {
+      if (frontmatter.source !== "NDReader" || !/^[a-f0-9]{64}$/u.test(frontmatter.reader_id)) continue;
+    } else if (frontmatter?.doc_type !== "weread-highlights-reviews") continue;
     notes.push({ file, frontmatter });
   }
   notes.sort((a, b) => {
@@ -17532,6 +17570,7 @@ const __NDW_PROGRESS_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.md`;
 const __NDW_PROGRESS_JSON_PATH = `${__NDW_STATE_ROOT}/nd-weread-progress.json`;
 
 function __ndw_highlightKey(highlight) {
+  if (highlight.mark) return "nd-" + highlight.mark + (highlight.thought ? "-thought" : "-ink");
   return [
     highlight.bookId || "",
     highlight.chapterUid || "",
@@ -17545,6 +17584,7 @@ const __ndwSmearCountFiles = new Map();
 let __ndwSmearCountQueue = Promise.resolve();
 
 function __ndw_smearCountKey(note, highlight) {
+  if (highlight.mark) return JSON.stringify([highlight.bookId,__ndw_highlightKey(highlight)]);
   const book = highlight.bookId || note.frontmatter?.bookId;
   if (book && highlight.chapterUid && highlight.rangeStart !== "" && highlight.rangeStart != null &&
     highlight.rangeEnd !== "" && highlight.rangeEnd != null) {
@@ -19382,6 +19422,541 @@ function __ndw_markBlanks(body, units, selected) {
   return result + plain.slice(cursor);
 }
 
+// External clips always go through the normal ND editor and conflict resolution.
+function __ndw_clip(raw) {
+  const text = typeof raw?.text === "string" ? raw.text.trim() : "";
+  if (!text || text.length > 12000) throw Error("请选择 1–12000 个字符后再摘录。");
+  const title = String(raw.title || "").replace(/[\r\n\[\]<>*_`\\]/gu," ").trim().slice(0,240);
+  let url = "";
+  try {
+    const u = new URL(raw.url);
+    if (["http:", "https:"].includes(u.protocol) && !u.username && !u.password && u.href.length < 4096)
+      url = u.href.replace(/\(/g,"%28").replace(/\)/g,"%29");
+  } catch {}
+  const source = url ? "[" + (title || "网页") + "](" + url + ")" : title;
+  return { text, source, title: title || "外部摘录", external: true, blankSource: !source };
+}
+
+// ND Reader local outbox v2. Only the existing ND writer touches the vault.
+function __ndReaderBridge(plugin) {
+  const adapter=plugin.app.vault.adapter;
+  const uid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const flat=x=>String(x||"").replace(/\[\^[^\]\n]+\]/gu,"").replace(/\s+/gu," ").trim();
+  async function version(x) {
+    const v=x.normalize("NFC");
+    if (!__ndw_obsidian.Platform.isMobile) return hash(v);
+    const bytes=await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));
+    return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
+  }
+  // Device-local receipts bind each mark to the exact writes made here.
+  const linkKey=id=>"nd.reader.link.v1:"+JSON.stringify([plugin.app.vault.getName(),id]);
+  // Only writer receipts can authorize removal. A matching name, citation or
+  // client-supplied version alone never proves who created the content.
+  function proofKey(mode,word,shard,cardID){
+    const vault=plugin.app.vault;
+    return "nd.reader.proof.v1:"+JSON.stringify([vault.adapter.getBasePath?.()||vault.getName(),mode,shard,word,cardID])
+  }
+  // An ordinary OB write must not become a historical Reader candidate.
+  const nativeKey=word=>"nd.ob.created.v1:"+JSON.stringify([plugin.app.vault.adapter.getBasePath?.()||plugin.app.vault.getName(),word.normalize("NFC").trim().toLowerCase()]);
+  plugin.ndNativeWrite=word=>window.localStorage.setItem(nativeKey(word),"1");
+  function legacyExcerpt(definition){
+    const lines=definition.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const split=lines.indexOf("**来源：**");
+    if(split<1||split!==lines.length-2)return false;
+    const ref=lines.at(-1).match(/^(\[\^[^\]]+\]):\s*《.+》\s*·\s*\S.*$/);
+    return !!ref&&lines.slice(0,split).every(line=>/^[-*+] +\S/.test(line)&&line.endsWith(ref[1])&&line.indexOf("[^")===line.length-ref[1].length)
+  }
+  function remember(job,record){
+    const {mode,word,shard,cardID,before}=record;
+    const proof=proofKey(mode,word,shard,cardID),storage=window.localStorage;
+    const prior=JSON.parse(storage.getItem(proof)||"null");
+    // Combine only an uninterrupted sequence of Reader contributions.
+    const continuous=before&&prior?.after===JSON.stringify(before)&&prior.fileVersion===job.revision;
+    const baseline=continuous?prior.before:before;
+    if(continuous && job.markID)record.previousProof=prior;
+    storage.setItem(proof,JSON.stringify({...record,previousProof:undefined,before:baseline}));
+    if(!job.markID)return;
+    const key=linkKey(job.markID),store=window.localStorage;
+    const state=JSON.parse(store.getItem(key)||'{"writes":[]}');
+    check(!state.closed,"关联批注已删除");
+    if(!state.writes.some(x=>x.id===job.id))state.writes.push({...record,id:job.id});
+    store.setItem(key,JSON.stringify(state))
+  }
+  function allowed(path){
+    const folder=window.NoteDefinition.settings.defFolder.replace(/\/+$/,"");
+    check(folder&&typeof path==="string"&&path.startsWith(folder+"/")&&path.endsWith(".md")&&!path.split("/").some(x=>!x||x==="."||x==="..")&&!path.includes("\\"),"词典路径变化，请刷新后重试")
+  }
+  async function eraseTerm(item){
+    const {word,shard,revision,before,after}=item;
+    allowed(shard);
+    check(typeof word==="string"&&word.trim()&&typeof revision==="string"&&/^[0-9a-f]{64}$/.test(revision),"词条缺少版本");
+    const writer=window.NoteDefinition.shardedDefinitions;
+    const verify=async()=>{
+      const raw=await adapter.read(shard);
+      if(item.expected)check(await version(raw)===item.expected,"原文已变化，已保护");
+      const term=__ndw_parseDefinitionContent(raw,word);
+      check(term && (after?JSON.stringify(term)===after:await version(raw)===revision),"词条已修改或移动，请刷新后核对");
+      check(!term.definition.includes("<!-- nd-book-entry:"),"请在本书词典取消共享")
+    };
+    await verify();
+    const target={word,path:shard,readerVerify:verify};
+    if(before)await writer.update(target,{word,...before});
+    else {
+      await writer.delete(target);
+      try{
+        if(typeof __ndw_removeRecentWord==="function")__ndw_removeRecentWord(plugin.app,word);
+        await globalThis.__noteDefinitionsPXMScalability?.removeCreation?.(word)
+      }catch(e){console.warn("[ND Reader] 最近记录刷新失败",e)}
+    }
+    const current=__ndw_parseDefinitionContent(await adapter.read(shard),word);
+    check(before?JSON.stringify(current)===JSON.stringify(before):!current,"删除结果未确认，请核对 OB")
+  }
+  async function eraseCard(item){
+    const deck=plugin.passageDeck;
+    await deck.refresh();
+    const id=item.cardID;
+    check(typeof id==="string"&&id.length>0&&id.length<200,"卡片编号无效");
+    const c=deck.cardRevisions.get(id);
+    if(c?.deleted)return;
+    check(c && c.prompt===item.word && String(c.updatedAt)===item.revision && (c.cloze?"cloze":"passage")===item.mode,"卡片已变化，请刷新后核对");
+    await deck.remove(id,c.updatedAt);
+    check(deck.cardRevisions.get(id)?.deleted,"删除未确认")
+  }
+  async function erase(job){
+    if(job.mode==="unlink"){
+      check(uid.test(job.markID),"批注编号无效");
+      const key=linkKey(job.markID),store=window.localStorage;
+      const state=JSON.parse(store.getItem(key)||'{"writes":[]}');
+      state.closed=true;
+      store.setItem(key,JSON.stringify(state));
+      const errors=[];
+      for(let i=state.writes.length-1;i>=0;i--){
+        const item=state.writes[i];
+        try{
+          if(item.mode==="term")await eraseTerm(item);else await eraseCard(item);
+          const proof=proofKey(item.mode,item.word,item.shard,item.cardID);
+          const prior=JSON.parse(store.getItem(proof)||"null");
+          if(prior && prior.after===item.after)store.setItem(proof,JSON.stringify(item.previousProof||null));
+          state.writes.splice(i,1);store.setItem(key,JSON.stringify(state))
+        }catch(e){errors.push(e.message)}
+      }
+      check(!errors.length,"部分内容已保留："+errors.join("，"));
+      return "关联摘录已处理"
+    }
+    const mode=["deleteTerm","deleteTermTwice"].includes(job.mode)?"term":job.mode==="deleteCloze"?"cloze":"passage";
+    const proof=proofKey(mode,job.word,mode==="term"?job.shard:undefined,mode==="term"?undefined:job.cardID);
+    const rawProof=window.localStorage.getItem(proof);
+    const record=JSON.parse(rawProof||"null");
+    if(!record && mode==="term" && job.mode==="deleteTermTwice"){
+      check(job.confirmations===2,"尚未完成两次确认");
+      allowed(job.shard);
+      const raw=await adapter.read(job.shard);
+      check(await version(raw)===job.revision,"版本已变化，请重新确认");
+      const current=__ndw_parseDefinitionContent(raw,job.word);
+      check(!window.localStorage.getItem(nativeKey(job.word)) && current && legacyExcerpt(current.definition),"OB 原有或含其他来源，已保护");
+      await eraseTerm({word:job.word,shard:job.shard,revision:job.revision,expected:job.revision});
+      return "已删除历史词条 · "+job.word
+    }
+    check(record && record.word===job.word && record.mode===mode,"OB 原有或来源未证实，已保护");
+    if(mode==="term"){
+      allowed(job.shard);
+      check(record.shard===job.shard && record.after && record.fileVersion===job.revision,"版本已变化，已保护");
+      await eraseTerm({...record,expected:job.revision});
+    }
+    else {
+      check(record.cardID===job.cardID && record.revision===job.revision,"卡片已变化，已保护");
+      await eraseCard(record)
+    }
+    if(window.localStorage.getItem(proof)===rawProof)window.localStorage.setItem(proof,"null");
+    if(record.before)return "已撤回 ND 阅读追加内容，保留 OB 原文";
+    return "OB 已删除 · "+job.word
+  }
+  async function apply(job) {
+    check(uid.test(job.id),"操作编号无效");
+    delete job.readerRevision;
+    if(job.mode==="deleteTermTwice"){
+      check(job.confirmations===2,"尚未完成两次确认");
+      return erase(job)
+    }
+    if(["deleteTermVerified","deletePassageVerified","deleteClozeVerified"].includes(job.mode))return erase({...job,mode:job.mode.slice(0,-8)});
+    if(["deleteTerm","deletePassage","deleteCloze","unlink"].includes(job.mode))return erase(job);
+    if(job.markID){
+      check(uid.test(job.markID),"批注编号无效");
+      const prior=JSON.parse(window.localStorage.getItem(linkKey(job.markID))||'{"writes":[]}');
+      check(!prior.closed,"关联批注已删除，已取消写入");
+      if(prior.writes.some(x=>x.id===job.id))return "已处理关联摘录"
+    }
+    const {id,mode,word,body,source,aliases,revision}=job;
+    check(["term","passage","cloze"].includes(mode)&&uid.test(id),"摘录类型无效");
+    check([word,body,source,aliases,revision].every(v=>typeof v==="string")&&word.length<=400&&body.length<=24000&&source.length<=600&&aliases.length<=2000,"内容过长或格式不正确");
+    check(word.trim()&&body.trim()&&!/[\r\n\0]/.test(word+source+aliases)&&!/(^|\n)\s*(?:---\s*(?:\n|$)|#\s)/.test(body),"请填写标题和内容，正文不能含一级标题或独立分隔线");
+    const title=word.trim(),content=body.trim(),ref=job.markdown?"":source.trim();
+    if(mode!=="term"){
+      const deck=plugin.passageDeck;
+      check(mode!=="cloze"||__ndw_validCloze(content),"请选取答案并挖空");
+      await deck.refresh();
+      const prior=deck.cardRevisions.get(id);
+      const final=__ndw_passageCitation(content,ref)?.markdown||content;
+      check(!prior||(!prior.deleted&&prior.body===final&&prior.prompt===title),"卡片已变更，请核对");
+      if(!prior)await deck.save({id,prompt:title,body:final,remarks:aliases,aliases:[],sourceTitle:ref,sourcePath:"",sourceMarker:"",citation:false,cloze:mode==="cloze",clozeSequential:mode==="cloze"&&job.sequential===true});
+      const saved=(await deck.load(deck.shardPath(id))).cards.find(c=>c.id===id);
+      check(saved?.body===final&&saved.prompt===title,"卡片回读失败，请先在 ND 核对");
+      if(!prior)remember(job,{mode,word:title,cardID:id,revision:String(saved.updatedAt)});
+      return "已保存"+(mode==="cloze"?"填空":"段落卡片");
+    }
+    check(__ndw_ready(),"ND 写入器还未就绪");
+    const writer=window.NoteDefinition.shardedDefinitions;
+    const extra=__ndw_aliases(aliases).filter(a=>__ndw_norm(a)!==__ndw_norm(title));
+    const bullet=job.markdown?content:__ndw_plainDefinition(content);
+    const parts=splitDefinitionCitations(bullet,false);
+    const refs=definitionCitationSources(parts.citations||"").map(x=>x.source);
+    const hasBody=definition=>{
+      const lines=splitDefinitionCitations(definition,false).body.split(/\r?\n/).map(flat);
+      const incoming=parts.body.split(/\r?\n/).map(flat).filter(Boolean);
+      const stored=lines.filter(Boolean);
+      return incoming.length>0 && stored.some((_,i)=>incoming.every((line,j)=>line===stored[i+j])) &&
+        refs.every(x=>definition.includes(x)) && (!ref||definition.includes(ref));
+    };
+    check(bullet,"请填写定义");
+    let result,before;
+    if(revision){
+      const folder=window.NoteDefinition.settings.defFolder.replace(/\/+$/,"");
+      check(typeof job.shard==="string"&&job.shard.startsWith(folder+"/")&&job.shard.endsWith(".md")&&!job.shard.split("/").some(x=>!x||x==="."||x==="..")&&!job.shard.includes("\\"),"词典路径变化，请刷新后重试");
+      const verify=async()=>{
+        const raw=await adapter.read(job.shard);
+        check((await version(raw))===revision,"原词条所在文件已变化，请刷新后重新确认追加");
+        const existing=__ndw_parseDefinitionContent(raw,title);
+        check(existing,"原词条已移动或删除");
+        return existing;
+      };
+      const original=before=await verify();
+      const merged=__ndw_aliases([...original.aliases,...extra].join(","));
+      const included=hasBody(original.definition);
+      if(included&&merged.length===original.aliases.length)return "已有相同内容，未重复追加";
+      const definition=included?original.definition:__ndw_appendContentWithSource(original.definition,bullet,ref,!!job.markdown);
+      result=await writer.update({path:job.shard,word:title,readerVerify:verify},{word:title,aliases:merged,definition});
+    }else{
+      check(!await __ndw_findExisting(title),"词条或同义词已存在，请刷新后选择追加");
+      result=await writer.add({word:title,aliases:extra,definition:ref?__ndw_citationDefinition(bullet,ref):bullet},plugin);
+      await __ndw_recordCreation(title);
+    }
+    const savedFile=await adapter.read(result.path);
+    const saved=__ndw_parseDefinitionContent(savedFile,title);
+    check(saved&&hasBody(saved.definition),"词条回读未确认，请先在 ND 核对");
+    job.readerRevision=await version(savedFile);
+    remember(job,{mode,word:title,shard:result.path,fileVersion:await version(savedFile),before,after:JSON.stringify(saved),revision:await version(JSON.stringify(saved))});
+    return revision?"已追加至 "+title:"已加入 ND · "+title;
+  }
+  if (__ndw_obsidian.Platform.isMobile) return __ndMobileBridge(plugin,uid,apply);
+  if (!__ndw_obsidian.Platform.isDesktopApp || !__ndw_obsidian.Platform.isMacOS) return;
+  const fs=require("fs").promises, path=require("path"), crypto=require("crypto");
+  const hash=x=>crypto.createHash("sha256").update(x).digest("hex");
+  const base=plugin.app.vault.adapter.getBasePath?.();
+  if (!base) return;
+  const dir=path.join(require("os").homedir(),"Library/Application Support/NDReader/Bridge",hash(path.resolve(base).normalize("NFC")));
+  let stopped=false,running=false,watch,delay;
+  // A vault-specific, short-lived UI request. Never pass it to the draft writer.
+  const openFile=path.join(dir,"encyclopedia.open");
+  async function openSearch(){
+    const info=await fs.lstat(openFile);
+    if(!info.isFile()||info.size!==36)return;
+    const token=await fs.readFile(openFile,"utf8");
+    if(!uid.test(token)||stopped)return;
+    const age=Date.now()-info.mtimeMs;
+    if(age>=-1000&&age<25000){
+      await plugin.openEncyclopediaInMainArea();
+      const ws=plugin.app.workspace;
+      const leaf=ws.getLeavesOfType("nd-encyclopedia").find(x=>!plugin._ndIsSidebarLeaf(x));
+      if(!leaf||stopped)return;
+      await ws.revealLeaf(leaf);
+      if(typeof leaf.view?._goToSearch!=="function")return;
+      await leaf.view._goToSearch();
+    }
+    if(await fs.readFile(openFile,"utf8")===token)await fs.unlink(openFile);
+  }
+  async function processOne(file){
+    const id=file.slice(0,-5);
+    if(!uid.test(id))return;
+    const stem=path.join(dir,id),jobFile=stem+".json",reply=stem+".reply",lock=stem+".lock";
+    const exists=f=>fs.stat(f).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e});
+    if(await exists(reply)||await exists(lock))return;
+    const info=await fs.lstat(jobFile);
+    if(!info.isFile()||info.size>512000)return;
+    await fs.writeFile(lock,"1",{flag:"wx",mode:0o600});
+    let response;
+    try{
+      const job=JSON.parse(await fs.readFile(jobFile,"utf8"));
+      check(job.id===id,"请求编号不匹配");
+      response={ok:true,message:await apply(job),readerRevision:job.readerRevision};
+    }catch(e){response={ok:false,message:String(e.message||e).slice(0,320)}}
+    await fs.writeFile(reply+".tmp",JSON.stringify(response),{mode:0o600});
+    await fs.rename(reply+".tmp",reply);
+    await fs.unlink(lock);
+  }
+  async function drain(){
+    if(stopped||running)return;
+    running=true;
+    try{
+      const files=await fs.readdir(dir);
+      if(files.includes("encyclopedia.open"))await openSearch().catch(e=>console.warn("[ND Reader]",e.message));
+      if(!__ndw_ready())return;
+      const jobs=files.filter(n=>n.endsWith(".json"));
+      for(const name of jobs){
+        if(stopped)break;
+        await processOne(name).catch(e=>{if(!["EEXIST","ENOENT"].includes(e.code))console.warn("[ND Reader]",e.message)});
+      }
+    }catch(e){if(e.code!=="ENOENT")console.warn("[ND Reader]",e.message)}
+    finally{running=false}
+  }
+  plugin.register(()=>{stopped=true;watch?.close();clearTimeout(delay)});
+  plugin.app.workspace.onLayoutReady(async()=>{
+    if(stopped)return;
+    try{
+      await fs.mkdir(dir,{recursive:true,mode:0o700});
+      if(stopped)return;
+      watch=require("fs").watch(dir,(_e,n)=>{if(!n||n==="encyclopedia.open"||n.endsWith(".json")){clearTimeout(delay);delay=setTimeout(drain,100)}});
+      watch.on("error",()=>watch?.close());
+    }catch(e){console.warn("[ND Reader]",e.message)}
+    if(!stopped){
+      plugin.registerDomEvent(window,"focus",drain);
+      plugin.registerInterval(window.setInterval(drain,5000));
+      void drain()
+    }
+  });
+}
+// Only the paired mobile installation holds the local key. Never store it in Sync.
+function __ndMobileBridge(plugin,uid,apply){
+  const {Modal,Notice}=__ndw_obsidian, vault=plugin.app.vault, a=vault.adapter;
+
+  const slot="nd-reader-v1:"+vault.getName()+":", store=window.localStorage;
+  const enc=new TextEncoder();
+  async function valid(secret,payload,signature){
+    const key=await globalThis.crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+    const bytes=Uint8Array.from(atob(signature),c=>c.charCodeAt(0));
+    return globalThis.crypto.subtle.verify("HMAC",key,bytes,enc.encode(payload));
+  }
+  let busy=false,closed=false,again=false,timer;
+  async function receive(file,secret,root,replies){
+    const id=file.slice(root.length,-3);
+    if(!uid.test(id)||file!==root+id+".md")return;
+    const out=replies+id+".md",mark=slot+id;
+    if(await a.exists(out)||await a.stat(file).then(s=>!s||s.size>512000))return;
+    const {payload,signature}=JSON.parse(await a.read(file));
+    if(typeof payload!=="string"||!await valid(secret,payload,signature))return;
+    const job=JSON.parse(payload);
+    if(job.id!==id||closed||store.getItem(slot)!==secret)return;
+    let reply;
+    const prior=store.getItem(mark);
+    if(prior)reply=prior==="writing"?{ok:false,message:"写入曾中断，请在 ND 核对后再操作"}:JSON.parse(prior);
+    else{
+      store.setItem(mark,"writing");
+      try{reply={ok:true,message:await apply(job),readerRevision:job.readerRevision}}
+      catch(e){reply={ok:false,message:String(e.message||e).slice(0,320)}}
+      store.setItem(mark,JSON.stringify(reply));
+    }
+    if(!await a.exists(replies.slice(0,-1)))await a.mkdir(replies.slice(0,-1));
+    const payloadOut=JSON.stringify({...reply,id});
+    const signingKey=await globalThis.crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    const mac=await globalThis.crypto.subtle.sign("HMAC",signingKey,enc.encode(payloadOut));
+    await a.write(out,JSON.stringify({payload:payloadOut,signature:btoa(String.fromCharCode(...new Uint8Array(mac)))}));
+    if(reply.ok)new Notice(reply.message);
+  }
+  async function drain(){
+    if(closed||document.hidden||!__ndw_ready())return;
+    if(busy){again=true;return}
+    const secret=store.getItem(slot);
+    if(!secret)return;
+    busy=true;
+    try{
+      const folder=window.NoteDefinition.settings.defFolder.replace(/\/+$/,"");
+      if(folder.split("/").some(x=>!x||x==="."||x==="..")||folder.includes("\\"))return;
+      const base=folder.slice(0,folder.lastIndexOf("/")+1)+"NDReader/";
+      const root=base+"Inbox/", replies=base+"Receipts/";
+      if(await a.exists(root.slice(0,-1))){
+        for(const f of (await a.list(root.slice(0,-1))).files)
+          await receive(f,secret,root,replies).catch(e=>console.warn("[ND Reader]",e.message));
+      }
+    }catch(e){console.warn("[ND Reader]",e.message)}
+    finally{
+      busy=false;
+      if(again){again=false;void drain()}
+    }
+  }
+  plugin.registerObsidianProtocolHandler("nd-reader-pair",({token})=>{
+    if(!uid.test(token))return;
+    if(!globalThis.crypto?.subtle)return void new Notice("当前 WebView 无法校验签名，请使用转到 Obsidian 摘录");
+    if(store.getItem(slot)===token)return void drain();
+    const modal=new Modal(plugin.app);
+    modal.contentEl.createEl("h3",{text:"连接 ND Reader · "+vault.getName()});
+    modal.contentEl.createEl("p",{text:"请核对阅读器中的配对码 "+token.slice(-6)+"。允许本机 ND 自动接收该阅读器的摘录，仅在你刚发起连接时确认。"});
+    modal.contentEl.createEl("button",{text:"取消"}).onclick=()=>modal.close();
+    modal.contentEl.createEl("button",{text:"允许接收",cls:"mod-cta"}).onclick=()=>{
+      store.setItem(slot,token);modal.close();new Notice("已连接 ND Reader");void drain()
+    };
+    modal.open();
+  });
+  plugin.addCommand({id:"disconnect-nd-reader",name:"断开本机 ND Reader",callback:()=>{store.removeItem(slot);new Notice("已断开 ND Reader")}});
+  // On iOS the vault and the dictionary can become available after resume.
+  function wake(){
+    clearTimeout(timer);
+    if(closed||document.hidden||!store.getItem(slot))return;
+    const delays=[300,900,1800];
+    function attempt(){
+      if(closed||document.hidden)return;
+      if(!__ndw_ready()&&delays.length){timer=setTimeout(attempt,delays.shift());return}
+      void drain()
+    }
+    attempt()
+  }
+  plugin.register(()=>{closed=true;clearTimeout(timer)});
+  plugin.registerDomEvent(document,"visibilitychange",wake);
+  plugin.registerDomEvent(document,"resume",wake);
+  plugin.registerDomEvent(window,"focus",wake);
+  plugin.app.workspace.onLayoutReady(()=>{
+    if(closed)return;
+    const incoming=file=>{
+      if(/(?:^|\/)NDReader\/Inbox\/[^/]+\.md$/i.test(file.path))wake()
+    };
+    plugin.registerEvent(vault.on("create",incoming));
+    plugin.registerEvent(vault.on("modify",incoming));
+    plugin.registerInterval(window.setInterval(drain,6000));
+    wake()
+  });
+}
+// End ND Reader local outbox
+function __ndw_registerClips(plugin) {
+  const { Notice, Platform, Modal } = __ndw_obsidian;
+  const mac = Platform.isDesktopApp && Platform.isMacOS && plugin.app.vault.getName() === "2号仓库";
+  let active = null, loading = false, stopped = false;
+  const warn = err => new Notice("ND 摘录：" + (err?.message || err), 6000);
+  const run = fn => (...args) => Promise.resolve().then(() => fn(...args)).catch(warn);
+  const cmd = (id,name,fn) => plugin.addCommand({ id, name, callback:run(fn) });
+  plugin.register(() => { stopped = true; active?.close(); });
+  function show(raw, done = () => {}, pending = 0) {
+    if (stopped) return;
+    if (active) throw Error("请先处理当前摘录。");
+    const clip = __ndw_clip(raw);
+    const note = {file:{path:"",basename:clip.title},frontmatter:{title:clip.title}};
+    const modal = new __NdwSmearModal(plugin,note,clip,done);
+    modal.passageSource = clip.source;
+    const close = modal.onClose.bind(modal);
+    modal.onClose = () => { if (active === modal) active = null; close(); };
+    active = modal;
+    try {
+      modal.open();
+      if (clip.text.length <= 32 && !/[\r\n。！？；]/u.test(clip.text)) modal.termInput.value = clip.text;
+      if (pending) {
+        const row = modal.contentEl.createDiv();
+        row.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px";
+        const label = row.createSpan({text:"待处理 " + pending + " 条"});
+        label.style.cssText = "margin-right:auto;color:var(--text-muted);font-size:var(--font-ui-small)";
+        for (const [action,text] of [["later","稍后处理"],["trash","移到废纸篓"]]) {
+          const button = row.createEl("button",{text,attr:{type:"button"}});
+          button.onclick = () => {
+            if (modal.saveButton.disabled || active !== modal) return;
+            modal.close();
+            void done(action);
+          };
+        }
+      }
+      const lookup = modal.termSetting.settingEl.createEl("button",{text:"查词",attr:{type:"button"}});
+      modal.externalLookup = lookup;
+      lookup.onclick = run(async () => {
+        const word = modal.termInput.value.trim();
+        if (!word) throw Error("请先涂抹或输入词条名称。");
+        const hit = await __ndw_lookupIndexedDefinition(word);
+        if (active !== modal || modal.termInput.value.trim() !== word) return;
+        if (!hit) throw Error("未找到匹配词条，可直接新建。");
+        modal.termInput.value = hit.word;
+        new __NdwTermDetailModal(plugin.app,hit,plugin.app.workspace.activeLeaf).open();
+      });
+    } catch (e) { active = null; modal.close(); throw e; }
+  }
+  const paste = async () => show({text:await __ndw_readClipboardText()});
+  cmd("capture-clipboard","摘录剪贴板到 ND",paste);
+  if (Platform.isMobile) plugin.addRibbonIcon("clipboard-plus","摘录剪贴板到 ND",run(paste));
+  plugin.registerObsidianProtocolHandler("nd-capture",run(params => {
+    // Display arbitrary URI input as plain text before sending it to a Markdown editor.
+    if (!params.text) {
+      const prompt = new Modal(plugin.app);
+      prompt.setTitle("外部摘录");
+      prompt.contentEl.createEl("button",{text:"粘贴到 ND",cls:"mod-cta"}).onclick = run(async () => {
+        const text = await __ndw_readClipboardText();
+        __ndw_clip({text});
+        prompt.close();
+        show({text});
+      });
+      prompt.open();
+      return;
+    }
+    const raw = {text:params.text,title:params.title,url:params.url};
+    const clip = __ndw_clip(raw);
+    const preview = new Modal(plugin.app);
+    preview.setTitle("接收外部摘录");
+    preview.contentEl.createEl("p",{text:clip.text.slice(0,360) + (clip.text.length>360?"…":"")});
+    if (clip.source) preview.contentEl.createEl("p",{text:clip.source});
+    preview.contentEl.createEl("button",{text:"在 ND 编辑",cls:"mod-cta"}).onclick = run(() => {
+      if (active) throw Error("请先处理当前摘录。");
+      preview.close(); show(raw);
+    });
+    preview.open();
+  }));
+  if (!mac) return;
+  const fs = require("fs").promises, path = require("path");
+  const dir = path.join(require("os").homedir(),"Library/Application Support/NDReader/2号仓库/Inbox");
+  const deferred = new Set();
+  async function inbox(quiet = false, resume = true) {
+    if (stopped || loading) return;
+    if (active) { if (!quiet) new Notice("摘录已暂存，请先处理当前摘录。"); return; }
+    loading = true;
+    try {
+      const files = await fs.readdir(dir,{withFileTypes:true}).catch(e => {
+        if (e.code === "ENOENT") return [];
+        throw e;
+      });
+      const items = [];
+      for (const f of files) {
+        if (!f.isFile() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/i.test(f.name)) continue;
+        const file = path.join(dir,f.name);
+        const stat = await fs.lstat(file);
+        if (stat.isFile() && stat.size < 128000) items.push({file,time:stat.mtimeMs});
+      }
+      if (resume && items.every(item => deferred.has(item.file))) deferred.clear();
+      items.sort((a,b) => a.time-b.time);
+      let invalid = 0;
+      for (const {file} of items) {
+        if (deferred.has(file)) continue;
+        let raw;
+        try { raw = JSON.parse(await fs.readFile(file,"utf8")); __ndw_clip(raw); }
+        catch { invalid++; continue; }
+        if (stopped) return;
+        if (quiet && document.querySelector(".modal-container .modal")) {
+          new Notice("ND 有待处理摘录，请从命令面板打开。"); return;
+        }
+        show(raw,run(async status => {
+          if (status === "later") deferred.add(file);
+          else if (status === "trash") await require("electron").shell.trashItem(file);
+          else if (status === "saved" || status === "skipped") await fs.unlink(file);
+          else return;
+          if (!stopped && !active) await inbox(true,false);
+        }),items.length);
+        return;
+      }
+      if (invalid) warn("有无法读取的摘录，已保留原文件。");
+      else if (!quiet) new Notice("暂无待处理摘录");
+    } finally { loading = false; }
+  }
+  cmd("capture-inbox","待处理摘录",() => inbox());
+  cmd("capture-start","启动 Mac 全局摘录（⌥D）",async () => {
+    const bundle = path.join(plugin.app.vault.adapter.getBasePath(),plugin.manifest.dir,"capture","NDClip.app");
+    const error = await require("electron").shell.openPath(bundle);
+    if (error) throw Error(error);
+  });
+  plugin.registerObsidianProtocolHandler("nd-inbox",run(() => inbox()));
+  plugin.app.workspace.onLayoutReady(() => { if (!stopped) void run(() => inbox(true))(); });
+}
+
 class __NdwSmearModal extends __ndw_obsidian.Modal {
   constructor(plugin, note, highlight, onDone, passage = null) {
     super(plugin.app);
@@ -19394,17 +19969,17 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     this.passage = passage;
     this.bookId = __ndw_bookId(note.frontmatter, highlight);
     const sourcePath = note.file?.path || "";
-    const sourceMarker = highlight.sourceMarker || (highlight.url?.startsWith("weread://bestbookmark?") ? "wr-" + __ndw_lineFingerprint(highlight.url) : "");
+    const sourceMarker = highlight.sourceMarker || ((highlight.url?.startsWith("weread://bestbookmark?") || __ndw_readerLink(highlight.url)) ? "wr-" + __ndw_lineFingerprint(highlight.url) : "");
     this.passageDraft = passage || { sourcePath, sourceTitle: sourcePath ? note.file.basename : "", sourceMarker };
     this.title = String(note.frontmatter.title || note.file.basename);
     this.author = String(note.frontmatter.author || "");
     const excerpt = String(highlight.text || "").replace(/\u00AD/gu, "").trim();
     this.text = excerpt.replace(/\s+/gu, " ");
     this.blankCitationSource = Boolean(highlight.blankSource);
-    this.source = this.blankCitationSource ? "" : (highlight.source || `微信读书《${this.title}》${this.author ? ` · ${this.author}` : ""} · ${highlight.chapter || "未分章"}`);
+    this.source = this.blankCitationSource ? "" : (highlight.source || `${__ndw_origin(note)}《${this.title}》${this.author ? ` · ${this.author}` : ""} · ${highlight.chapter || "未分章"}`);
     if (!this.blankCitationSource && sourceMarker && !highlight.source && sourcePath) {
       const link = __ndw_passageSource({ sourcePath, sourceTitle: this.title, sourceMarker });
-      this.source = "微信读书" + link.slice(2) + (this.author ? " · " + this.author : "") + " · " + (highlight.chapter || "未分章");
+      this.source = __ndw_origin(note) + link.slice(2) + (this.author ? " · " + this.author : "") + " · " + (highlight.chapter || "未分章");
     }
     this.units = __ndw_smearUnits(this.text);
     this.passageUnits = excerpt.split(/(\s+)/u).flatMap((part) =>
@@ -19432,7 +20007,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
 
   onOpen() {
     const passage = this.passage;
-    this.titleEl.setText(passage?.id ? "编辑段落卡片" : "涂抹加入 ND");
+    this.titleEl.setText(passage?.id ? "编辑段落卡片" : this.highlight.external ? "外部摘录" : "涂抹加入 ND");
     this.modalEl.addClass("ndw-modal");
     this.modalEl.addClass("ndw-smear-modal");
     // Footnote Shortcut routes ND forms to their own citation command and skips note cleanup.
@@ -19620,6 +20195,7 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
     }
     this.cloze = mode === "cloze";
     this.passage = asPassage ? this.passageDraft : null;
+    if (this.externalLookup) this.externalLookup.hidden = asPassage;
     if (this.bookScopeRow) this.bookScopeRow.style.display = asPassage ? "none" : "";
     this.termLabel = asPassage ? "问题或标题" : "词条";
     this.clearSelectionButton.hidden = false;
@@ -19673,6 +20249,8 @@ class __NdwSmearModal extends __ndw_obsidian.Modal {
   }
 
   passageBody(value) {
+    // Keep external citations inline because there is no vault note to rebuild them from.
+    if (this.highlight.external) return value;
     const citation = this.passageCitation;
     const trimmed = value.trimEnd();
     if (!citation || !trimmed.endsWith(citation.footer)) return value;
@@ -20270,7 +20848,7 @@ class __NdwRandomExclusionModal extends __ndw_obsidian.Modal {
         else this.excluded.add(book.file.path);
       });
       const main = label.createDiv({ cls: "ndw-random-book-main" });
-      main.createSpan({ cls: "ndw-random-book-title", text: String(book.frontmatter.title || book.file.basename) });
+      main.createSpan({ cls: "ndw-random-book-title", text: __ndw_origin(book)+" · "+String(book.frontmatter.title || book.file.basename) });
       main.createSpan({ cls: "ndw-random-book-meta", text: String(book.frontmatter.author || "作者未填写") });
     }
     if (focusRow && !this.focusedOnce) {
@@ -20423,7 +21001,7 @@ class __NdwWeReadCardBrowserModal extends __ndw_obsidian.Modal {
         void view?.locateHighlight?.(this.note, this.index, returnState);
       });
     }
-    __ndw_originalLink(this.cardEl.createDiv({ cls: "ndw-wr-card-meta" }), highlight, highlight.chapter || "原文", "ndw-card-chapter");
+    __ndw_originalLink(this.cardEl.createDiv({ cls: "ndw-wr-card-meta" }), highlight, __ndw_origin(this.note)+" · "+(highlight.thought ? "想法 · " : "")+(highlight.chapter || "原文"), "ndw-card-chapter");
     __ndw_showSmearCount(this.cardEl, __ndw_smearCountKey(this.note, highlight));
     if (highlight.source) this.cardEl.createDiv({ cls: "ndw-wr-card-source", text: highlight.source });
   }
@@ -20491,7 +21069,7 @@ class __NdwWeReadFavoritesModal extends __ndw_obsidian.Modal {
     this.modalEl.addClass("ndw-modal");
     this.modalEl.addClass("ndw-wr-fav-modal");
     this.pane = __ndw_confineModalToPane(this, this.ownerLeaf, { width: 700 });
-    this.titleEl.setText("微信读书收藏卡片");
+    this.titleEl.setText("读书笔记收藏卡片");
     await __ndw_loadHighlightFavorites(this.app);
     const toolbar = this.contentEl.createDiv({ cls: "ndw-wr-fav-toolbar" });
     const search = toolbar.createEl("input", { type: "search", attr: { placeholder: "搜索收藏卡片" } });
@@ -20538,7 +21116,7 @@ class __NdwWeReadFavoritesModal extends __ndw_obsidian.Modal {
     main.createDiv({ cls: "ndw-wr-fav-text", text: favorite.text || "" });
     const footer = main.createDiv({ cls: "ndw-wr-fav-footer" });
     const favTitle = String(favorite.title || "未知书籍").replace(/^《(.*)》$/u, "$1");
-    __ndw_originalLink(footer, favorite, `《${favTitle}》 · ${favorite.chapter || "未分章"}`, "ndw-wr-fav-source");
+    __ndw_originalLink(footer, favorite, `${__ndw_origin(favorite)} · 《${favTitle}》 · ${favorite.chapter || "未分章"}`, "ndw-wr-fav-source");
     const remove = row.createEl("button", {
       cls: "ndw-hl-card-star is-starred",
       attr: { "aria-label": "取消收藏", title: "取消收藏" }
@@ -20574,7 +21152,7 @@ class __NdwWeReadFavoritesModal extends __ndw_obsidian.Modal {
     for (const [key, group] of groups) {
       const expanded = this.expandedGroups.has(key);
       const header = this.bodyEl.createEl("button", { cls: `ndw-wr-fav-group${expanded ? " is-expanded" : ""}` });
-      header.createSpan({ cls: "ndw-wr-fav-group-title", text: `${expanded ? "▾" : "▸"} 《${group.title}》` });
+      header.createSpan({ cls: "ndw-wr-fav-group-title", text: `${expanded ? "▾" : "▸"} ${__ndw_origin(group.items[0])} · 《${group.title}》` });
       header.createSpan({ cls: "ndw-wr-fav-group-count", text: `${group.items.length} 张` });
       header.addEventListener("click", () => {
         if (expanded) this.expandedGroups.delete(key);
@@ -20679,7 +21257,7 @@ function __ndw_appendBookSearchResults(list, note, matches, entries, isCurrent, 
       const button = __ndw_bookAction(host, "", () => openItem(item));
       button.addClass("ndw-book-search-result");
       __ndw_renderBookSearchText(button.createSpan({ cls: "ndw-book-search-text" }), item.text, entries, query);
-      const caption = [item.highlight ? "高亮" : "笔记", item.file.path !== note?.file.path ? (item.bookTitle || item.file.basename) : "", item.chapter];
+      const caption = [item.highlight?.thought ? "想法" : item.highlight ? "高亮" : "笔记", item.file.path !== note?.file.path ? (item.bookTitle || item.file.basename) : "", item.chapter];
       button.createSpan({ cls: "ndw-book-search-caption", text: caption.filter(Boolean).join(" · ") });
       if (host !== list) __ndw_originalLink(host, item.highlight, "原文", "ndw-search-original");
     }
@@ -20707,7 +21285,8 @@ function __ndw_bookSearchLines(file, markdown, highlights = __ndw_parseHighlight
     const raw = lines[line];
     const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(raw);
     if (heading?.[1] === "#") metadata = heading[2] === "元数据";
-    if (metadata || /^\s*>\s*⏱/u.test(raw)) continue;
+    if (metadata || /^\s*>\s*⏱/u.test(raw) || /^<!-- (?:ndreader:|\/ndreader )/u.test(raw)) continue;
+    if (raw.startsWith("> 📌 ") && byLine.get(line+1)?.thought && !byLine.has(line)) continue;
     const highlight = byLine.get(line);
     const text = highlight?.text || raw
       .replace(/\{\{nd:([^}]+)\}\}/gu, "$1")
@@ -21084,7 +21663,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   }
 
   getDisplayText() {
-    return "微信读书";
+    return "读书笔记";
   }
 
   getIcon() {
@@ -21094,6 +21673,26 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   async onOpen() {
     this.closed = false;
     this.contentEl.addClass("ndw-weread-view");
+    // The note and its image can arrive through Obsidian Sync in either order.
+    const refreshCover = file => {
+      if (this.closed || !file?.path) return;
+      const image = file.path.startsWith("Attachments_all/NDReader/封面/");
+      if (!image && file.extension !== "md") return;
+      for (const host of this.contentEl.querySelectorAll("[data-ndreader-note]")) {
+        const path = host.dataset.ndreaderNote;
+        if (!image && path !== file.path) continue;
+        const noteFile = this.app.vault.getAbstractFileByPath(path);
+        if (!noteFile) continue;
+        const fm = this.app.metadataCache.getFileCache(noteFile)?.frontmatter;
+        if (!fm || (image && fm.cover !== file.path)) continue;
+        const src = __ndw_coverURL(this.app, {frontmatter:fm});
+        if (!src || host.querySelector("img")?.getAttribute("src") === src) continue;
+        host.empty();
+        host.createEl("img", {attr:{src,alt:"",loading:"lazy"}});
+      }
+    };
+    this.registerEvent(this.app.metadataCache.on("changed",refreshCover));
+    this.registerEvent(this.app.vault.on("create",refreshCover));
     await this.load();
     if (!this.closed) this.startProgressWatcher();
   }
@@ -21282,7 +21881,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     if (__ndw_getWeReadScreen() === "highlights" && note) {
       await this.showHighlights(note, __ndw_bookmarkFor(progress, note.file.path));
     } else {
-      this.showNotes();
+      this.showNotes(false);
     }
   }
 
@@ -21420,7 +22019,8 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }, focusPath).open();
   }
 
-  showNotes() {
+  showNotes(refresh = true) {
+    if (refresh) this.notes = __ndw_scanNotes(this.app);
     __ndw_setWeReadScreen("notes");
     this.returnToRandom = null;
     this.finishReading();
@@ -21429,10 +22029,10 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     this.ensureHeaderBackButton();
     const head = this.contentEl.createDiv({ cls: "ndw-tab-head" });
     const headText = head.createDiv({ cls: "ndw-cards-title" });
-    headText.createEl("h2", { text: "微信读书" });
-    headText.createEl("p", { cls: "ndw-hint", text: "从微信读书笔记里勾选高亮，再涂抹选词加入 Note Definitions。" });
+    headText.createEl("h2", { text: "读书笔记" });
+    headText.createEl("p", { cls: "ndw-hint", text: "汇集微信读书和 ND 阅读的笔记，可涂抹选词加入 ND。" });
     if (__ndw_obsidian.Platform.isMobile) {
-      const exit = head.createEl("button", { text: "退出", cls: "ndw-cards-exit", attr: { "aria-label": "退出微信读书，返回百科全书搜索" } });
+      const exit = head.createEl("button", { text: "退出", cls: "ndw-cards-exit", attr: { "aria-label": "退出读书笔记，返回百科全书搜索" } });
       exit.addEventListener("click", () => {
         const encyclopedia = this.app.workspace.getLeavesOfType("nd-encyclopedia")[0];
         if (encyclopedia) {
@@ -21445,7 +22045,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     }
     const toolbar = this.contentEl.createDiv({ cls: "ndw-tab-toolbar" });
     const searchBox = toolbar.createDiv({ cls: "ndw-book-dictionary-search ndw-shelf-search" });
-    const search = searchBox.createEl("input", { type: "search", attr: { placeholder: "搜索书名、作者或笔记内容", "aria-label": "搜索微信读书书单和笔记" } });
+    const search = searchBox.createEl("input", { type: "search", attr: { placeholder: "搜索书名、作者或笔记内容", "aria-label": "搜索书单和读书笔记" } });
     const clipboard = __ndw_bookAction(searchBox, "", async () => {
       const revision = this.shelfSearchRevision;
       const text = String(await __ndw_readClipboardText() || "").trim();
@@ -21563,9 +22163,10 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
   makeBookCard(note) {
     const title = String(note.frontmatter.title || note.file.basename);
     const author = String(note.frontmatter.author || "作者未填写");
-    const cover = String(note.frontmatter.cover || "");
+    const cover = __ndw_coverURL(this.app,note);
     const card = this.noteListEl.createDiv({ cls: "ndw-book-card" });
     const coverEl = card.createDiv({ cls: "ndw-book-cover" });
+    if (note.frontmatter.doc_type === "ndreader-highlights-reviews") coverEl.dataset.ndreaderNote = note.file.path;
     if (cover) {
       coverEl.createEl("img", {
         attr: { alt: "", loading: "lazy", decoding: "async", "data-src": cover }
@@ -21577,12 +22178,13 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const query = __ndw_bookSearchKey(this.query);
     __ndw_renderBookSearchText(info.createDiv({ cls: "ndw-book-title" }), title, [], query);
     __ndw_renderBookSearchText(info.createDiv({ cls: "ndw-book-author" }), author, [], query);
-    const meta = [];
+    const meta = [__ndw_origin(note)];
+    if (note.frontmatter.reviewCount) meta.push(note.frontmatter.reviewCount + " 条想法");
     const lastRead = note.frontmatter.lastReadDate || note.frontmatter.readingDate;
     if (lastRead) meta.push(`阅读 ${String(lastRead).slice(0, 10)}`);
-    if (note.frontmatter.noteCount !== undefined) meta.push(`${note.frontmatter.noteCount} 条笔记`);
+    if (note.frontmatter.noteCount !== undefined) meta.push(`${note.frontmatter.noteCount} 条划线`);
     if (note.frontmatter.progress && String(note.frontmatter.progress) !== "-1") meta.push(`进度 ${note.frontmatter.progress}`);
-    info.createDiv({ cls: "ndw-book-meta", text: meta.join(" · ") || "微信读书笔记" });
+    info.createDiv({ cls: "ndw-book-meta", text: meta.join(" · ") || "读书笔记" });
     card.setAttr("role", "button");
     card.setAttr("tabindex", "0");
     card.addEventListener("click", () => void this.openNote(note));
@@ -21633,7 +22235,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const sorted = this.sortedNotes(this.notes);
     this.filteredNotes = sorted.filter((note) => {
       if (!key) return true;
-      return __ndw_bookSearchKey(`${note.frontmatter.title || note.file.basename} ${note.frontmatter.author || ""}`).includes(key);
+      return __ndw_bookSearchKey(`${__ndw_origin(note)} ${note.frontmatter.title || note.file.basename} ${note.frontmatter.author || ""}`).includes(key);
     });
     void this.renderShelfNoteMatches(key, sorted).catch(__ndw_bookNotice);
     this.renderedCount = 0;
@@ -21664,7 +22266,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       const batch = await Promise.allSettled(notes.slice(offset, offset + 12).map(async (note) => {
         const markdown = await this.app.vault.cachedRead(note.file);
         if (!isCurrent()) return [];
-        const bookTitle = String(note.frontmatter.title || note.file.basename);
+        const bookTitle = __ndw_origin(note) + " · " + String(note.frontmatter.title || note.file.basename);
         return __ndw_bookSearchLines(note.file, markdown)
           .filter((item) => !item.heading && item.key.includes(query))
           .map((item) => ({ ...item, note, bookTitle }));
@@ -21710,18 +22312,20 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     });
     const bookId = __ndw_bookId(note.frontmatter);
     if (bookId) __ndw_bookAction(topActions, "本书词典", () => new __NdwBookDictionaryModal(this.app, note).open());
-    const cover = String(note.frontmatter.cover || "");
+    const cover = __ndw_coverURL(this.app,note);
     const header = this.contentEl.createDiv({ cls: "ndw-note-head" });
     const coverEl = header.createDiv({ cls: "ndw-note-cover" });
+    if (note.frontmatter.doc_type === "ndreader-highlights-reviews") coverEl.dataset.ndreaderNote = note.file.path;
     if (cover) coverEl.createEl("img", { attr: { src: cover, alt: "", loading: "lazy" } });
     else coverEl.setText("📖");
     const info = header.createDiv({ cls: "ndw-note-info" });
     info.createEl("h2", { text: String(note.frontmatter.title || note.file.basename) });
     info.createEl("p", { cls: "ndw-note-author", text: String(note.frontmatter.author || "作者未填写") });
-    const meta = [];
+    const meta = [__ndw_origin(note)];
+    if (note.frontmatter.reviewCount) meta.push(note.frontmatter.reviewCount + " 条想法");
     const lastRead = note.frontmatter.lastReadDate || note.frontmatter.readingDate;
     if (lastRead) meta.push(`阅读 ${String(lastRead).slice(0, 10)}`);
-    if (note.frontmatter.noteCount !== undefined) meta.push(`${note.frontmatter.noteCount} 条笔记`);
+    if (note.frontmatter.noteCount !== undefined) meta.push(`${note.frontmatter.noteCount} 条划线`);
     if (note.frontmatter.progress && String(note.frontmatter.progress) !== "-1") meta.push(`进度 ${note.frontmatter.progress}`);
     if (note.frontmatter.isbn) meta.push(`ISBN ${note.frontmatter.isbn}`);
     info.createEl("p", { cls: "ndw-book-meta", text: meta.join(" · ") });
@@ -21736,11 +22340,11 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
     const highlights = __ndw_parseHighlights(content);
     this.currentNote = note;
     this.currentHighlights = highlights;
-    if (highlights.length) header.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条高亮` });
+    if (highlights.length) header.createDiv({ cls: "ndw-highlight-count", text: `共 ${highlights.length} 条` });
     const readingBody = this.contentEl.createDiv({ cls: "ndw-book-reading-body" });
     this.unmountBookSearch = __ndw_mountBookSearch(this, note, readingBody, topActions);
     if (!highlights.length) {
-      readingBody.createEl("p", { cls: "ndw-hint", text: "这本书没有 📌 高亮。" });
+      readingBody.createEl("p", { cls: "ndw-hint", text: "这本书暂无可浏览的划线或想法。" });
       return;
     }
     void __ndw_loadSmearCounts(this.app);
@@ -21771,7 +22375,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
       const textEl = main.createDiv({ cls: "ndw-hl-text", text: highlight.text });
       if (bookId) bookRows.push({ textEl, text: highlight.text });
       const footer = main.createDiv({ cls: "ndw-hl-foot" });
-      __ndw_originalLink(footer, highlight, highlight.chapter || "原文", "ndw-chapter");
+      __ndw_originalLink(footer, highlight, (highlight.thought ? "💭 想法 · " : "")+(highlight.chapter || "原文"), "ndw-chapter");
       __ndw_showSmearCount(footer, __ndw_smearCountKey(note, highlight));
       main.addEventListener("pointerdown", () => {
         const selection = window.getSelection();
@@ -21862,7 +22466,7 @@ class __NdwWeReadView extends __ndw_obsidian.ItemView {
 
   runQueue(note, highlights, index) {
     if (index >= highlights.length) {
-      new __ndw_obsidian.Notice(`微信读书收录完成：${highlights.length} 条已处理。`);
+      new __ndw_obsidian.Notice(`读书笔记收录完成：${highlights.length} 条已处理。`);
       return;
     }
     const highlight = highlights[index];
@@ -21936,7 +22540,7 @@ function __ndw_sourceLine(text, marker, quote) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const match = marker?.startsWith("wr-")
-      ? line.includes("weread://bestbookmark?") && __ndw_parseHighlights(line).some(h => "wr-" + __ndw_lineFingerprint(h.url) === marker)
+      ? (line.includes("weread://bestbookmark?") || line.includes("ndreader://read?")) && __ndw_parseHighlights(line).some(h => "wr-" + __ndw_lineFingerprint(h.url) === marker)
       : marker ? __ndw_lineFingerprint(line) === marker
       : line.replace(/\s+/gu, " ").includes(needle);
     if (!match) continue;
@@ -25196,8 +25800,9 @@ class __NdwPassageDeck {
     }, (record) => this.applyCardRevision(record));
   }
 
-  remove(id) {
+  remove(id, expectedRevision) {
     return this.change(id, (state) => {
+      if (expectedRevision !== undefined && this.cardRevisions.get(id)?.updatedAt !== expectedRevision) throw Error("卡片已更改");
       const updatedAt = Math.max(Date.now(), (Number(this.cardRevisions.get(id)?.updatedAt) || 0) + 1);
       const record = { id, updatedAt, deleted: true };
       state.cards = state.cards.filter((entry) => entry.id !== id);
@@ -25736,10 +26341,12 @@ async function __ndw_openAllTermsView(app) {
 }
 
 async function __ndw_openView(app) {
+  __ndw_setWeReadScreen("notes");
   const workspace = app.workspace;
   const existing = workspace.getLeavesOfType("ndw-weread-view");
   if (existing.length) {
     await workspace.revealLeaf(existing[0]);
+    existing[0].view?.showNotes?.();
     return;
   }
   const leaf = workspace.getLeaf("tab");
@@ -25757,14 +26364,14 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
   }
 
   onOpen() {
-    this.titleEl.setText("微信读书 → ND");
+    this.titleEl.setText("读书笔记 → ND");
     this.modalEl.addClass("ndw-modal");
     this.contentEl.createEl("p", {
       cls: "ndw-hint",
-      text: "从微信读书笔记里勾选高亮，再涂抹选词加入 Note Definitions。"
+      text: "汇集微信读书和 ND 阅读的笔记，可涂抹选词加入 ND。"
     });
     this.bodyEl = this.contentEl.createDiv({ cls: "ndw-body" });
-    this.bodyEl.setText("正在读取微信读书笔记…");
+    this.bodyEl.setText("正在读取读书笔记…");
     void this.load();
   }
 
@@ -25785,7 +26392,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       }
     } catch (error) {
       console.error("[note-definitions] WeRead scan failed", error);
-      this.bodyEl.setText(`读取微信读书笔记失败：${error?.message || String(error)}`);
+      this.bodyEl.setText(`读取读书笔记失败：${error?.message || String(error)}`);
     }
   }
 
@@ -25811,7 +26418,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
         .includes(key);
     });
     if (!notes.length) {
-      this.noteListEl.createEl("p", { cls: "ndw-hint", text: "没有匹配的微信读书笔记。" });
+      this.noteListEl.createEl("p", { cls: "ndw-hint", text: "没有匹配的读书笔记。" });
       return;
     }
     for (const note of notes) {
@@ -25819,7 +26426,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       const author = String(note.frontmatter.author || "作者未填写");
       new __ndw_obsidian.Setting(this.noteListEl)
         .setName(title)
-        .setDesc(`${author} · ${note.file.path}`)
+        .setDesc(`${__ndw_origin(note)} · ${author} · ${note.file.path}`)
         .addButton((button) =>
           button.setButtonText("打开").onClick(() => void this.showHighlights(note))
         );
@@ -25831,7 +26438,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     const back = this.bodyEl.createEl("button", { text: "← 返回书单" });
     back.addEventListener("click", () => this.showNotes(""));
     const title = String(note.frontmatter.title || note.file.basename);
-    this.bodyEl.createEl("h3", { text: title });
+    this.bodyEl.createEl("h3", { text: __ndw_origin(note)+" · "+title });
     this.bodyEl.createEl("p", { cls: "ndw-hint", text: String(note.frontmatter.author || "作者未填写") });
     let content = "";
     try {
@@ -25842,7 +26449,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     }
     const highlights = __ndw_parseHighlights(content);
     if (!highlights.length) {
-      this.bodyEl.createEl("p", { cls: "ndw-hint", text: "这本书没有 📌 高亮。" });
+      this.bodyEl.createEl("p", { cls: "ndw-hint", text: "这本书暂无可浏览的划线或想法。" });
       return;
     }
     this.checked = new Set();
@@ -25851,7 +26458,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
     this.highlightRows = [];
     void __ndw_loadSmearCounts(this.app);
     const tools = new __ndw_obsidian.Setting(this.bodyEl)
-      .setName(`共 ${highlights.length} 条高亮`)
+      .setName(`共 ${highlights.length} 条`)
       .setDesc("勾选后点“涂抹选中”，会逐条打开涂抹界面。");
     tools.addButton((button) => button.setButtonText("全选").onClick(() => this.setAll(true)));
     tools.addButton((button) => button.setButtonText("清空").onClick(() => this.setAll(false)));
@@ -25864,7 +26471,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
       const highlight = highlights[index];
       const row = new __ndw_obsidian.Setting(this.bodyEl)
         .setDesc(highlight.text.length > 220 ? `${highlight.text.slice(0, 220)}…` : highlight.text);
-      __ndw_originalLink(row.nameEl, highlight, highlight.chapter || "原文", "ndw-chapter");
+      __ndw_originalLink(row.nameEl, highlight, (highlight.thought ? "💭 想法 · " : "")+(highlight.chapter || "原文"), "ndw-chapter");
       __ndw_showSmearCount(row.descEl, __ndw_smearCountKey(note, highlight));
       const checkbox = row.controlEl.createEl("input", { type: "checkbox" });
       const key = __ndw_highlightKey(highlight);
@@ -25938,7 +26545,7 @@ class __NdwWereadModal extends __ndw_obsidian.Modal {
 
   runQueue(note, highlights, index) {
     if (index >= highlights.length) {
-      new __ndw_obsidian.Notice(`微信读书收录完成：${highlights.length} 条已处理。`);
+      new __ndw_obsidian.Notice(`读书笔记收录完成：${highlights.length} 条已处理。`);
       return;
     }
     const highlight = highlights[index];
@@ -26496,7 +27103,7 @@ function __ndw_mountEncyclopediaDock(host, app) {
     dock.addClass("ndw-ency-dock-phone");
   const actions = [
     ["ndw-ency-cards", "概念卡片", "layout-grid", __ndw_openConceptCardsView],
-    ["ndw-ency-entry", "微信读书", "book-open", __ndw_openView],
+    ["ndw-ency-entry", "读书笔记", "book-open", __ndw_openView],
     ["ndw-ency-passages", "段落卡片", "notebook-pen", __ndw_openPassageCards]
   ];
   for (const [cls, title, icon, open] of actions) {
@@ -28624,6 +29231,14 @@ async function __ndw_openDictionaryProtocol(app, params) {
       editorCallback: (editor) => void __ndw_insertDictionaryLink(this.app, editor)
     });
     if (typeof this.registerObsidianProtocolHandler === "function") {
+      this.registerObsidianProtocolHandler("nd-reader-encyclopedia", async () => {
+        await this.openEncyclopediaInMainArea();
+        const leaf = this.app.workspace.getLeavesOfType("nd-encyclopedia").find(item => !this._ndIsSidebarLeaf(item));
+        if (leaf) {
+          await this.app.workspace.revealLeaf(leaf);
+          await leaf.view?._goToSearch?.();
+        }
+      });
       this.registerObsidianProtocolHandler("note-definitions", (params) => {
         void __ndw_openDictionaryProtocol(this.app, params);
       });
@@ -28984,6 +29599,8 @@ async function __ndw_openDictionaryProtocol(app, params) {
     void __ndw_loadCardState(this.app);
     this.passageDeck = new __NdwPassageDeck(this.app);
     __ndw_registerBookDictionary(this);
+    __ndw_registerClips(this);
+    __ndReaderBridge(this);
     if (globalThis.__ndwManualLinkExtension) this.registerEditorExtension(globalThis.__ndwManualLinkExtension);
     this.registerView("ndw-weread-view", (leaf) => new __NdwWeReadView(leaf, this));
     this.registerView("ndw-all-terms", (leaf) => new __NdwAllTermsView(leaf, this));
@@ -29033,7 +29650,7 @@ async function __ndw_openDictionaryProtocol(app, params) {
     });
     this.addCommand({
       id: "weread-to-nd",
-      name: "微信读书笔记 → ND 词条",
+      name: "读书笔记 → ND 词条",
       callback: () => void __ndw_openView(this.app)
     });
     this.addCommand({

@@ -4744,3 +4744,5 @@ body .modal.ndw-pane-modal.ndw-smear-pane {
   min-height: 0;
   overflow-y: auto;
 }
+
+.ndw-weread-view [data-ndreader-note] img { object-fit: contain; }
