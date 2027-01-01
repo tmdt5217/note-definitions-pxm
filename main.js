@@ -19828,17 +19828,17 @@ function __ndMobileBridge(plugin,uid,apply){
 function __ndw_registerClips(plugin) {
   const { Notice, Platform, Modal } = __ndw_obsidian;
   const mac = Platform.isDesktopApp && Platform.isMacOS && plugin.app.vault.getName() === "2号仓库";
-  let active = null, loading = false, stopped = false;
+  let active = null, receiving = null, stopped = false;
   const warn = err => new Notice("ND 摘录：" + (err?.message || err), 6000);
   const run = fn => (...args) => Promise.resolve().then(() => fn(...args)).catch(warn);
   const cmd = (id,name,fn) => plugin.addCommand({ id, name, callback:run(fn) });
   plugin.register(() => { stopped = true; active?.close(); });
-  function show(raw, done = () => {}, pending = 0) {
+  function show(raw) {
     if (stopped) return;
-    if (active) throw Error("请先处理当前摘录。");
+    if (active || receiving) throw Error("请先处理当前摘录。");
     const clip = __ndw_clip(raw);
     const note = {file:{path:"",basename:clip.title},frontmatter:{title:clip.title}};
-    const modal = new __NdwSmearModal(plugin,note,clip,done);
+    const modal = new __NdwSmearModal(plugin,note,clip,() => {});
     modal.passageSource = clip.source;
     const close = modal.onClose.bind(modal);
     modal.onClose = () => { if (active === modal) active = null; close(); };
@@ -19846,20 +19846,6 @@ function __ndw_registerClips(plugin) {
     try {
       modal.open();
       if (clip.text.length <= 32 && !/[\r\n。！？；]/u.test(clip.text)) modal.termInput.value = clip.text;
-      if (pending) {
-        const row = modal.contentEl.createDiv();
-        row.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px";
-        const label = row.createSpan({text:"待处理 " + pending + " 条"});
-        label.style.cssText = "margin-right:auto;color:var(--text-muted);font-size:var(--font-ui-small)";
-        for (const [action,text] of [["later","稍后处理"],["trash","移到废纸篓"]]) {
-          const button = row.createEl("button",{text,attr:{type:"button"}});
-          button.onclick = () => {
-            if (modal.saveButton.disabled || active !== modal) return;
-            modal.close();
-            void done(action);
-          };
-        }
-      }
       const lookup = modal.termSetting.settingEl.createEl("button",{text:"查词",attr:{type:"button"}});
       modal.externalLookup = lookup;
       lookup.onclick = run(async () => {
@@ -19897,64 +19883,54 @@ function __ndw_registerClips(plugin) {
     preview.contentEl.createEl("p",{text:clip.text.slice(0,360) + (clip.text.length>360?"…":"")});
     if (clip.source) preview.contentEl.createEl("p",{text:clip.source});
     preview.contentEl.createEl("button",{text:"在 ND 编辑",cls:"mod-cta"}).onclick = run(() => {
-      if (active) throw Error("请先处理当前摘录。");
+      if (active || receiving) throw Error("请先处理当前摘录。");
       preview.close(); show(raw);
     });
     preview.open();
   }));
   if (!mac) return;
-  const fs = require("fs").promises, path = require("path");
-  const dir = path.join(require("os").homedir(),"Library/Application Support/NDReader/2号仓库/Inbox");
-  const deferred = new Set();
-  async function inbox(quiet = false, resume = true) {
-    if (stopped || loading) return;
-    if (active) { if (!quiet) new Notice("摘录已暂存，请先处理当前摘录。"); return; }
-    loading = true;
-    try {
-      const files = await fs.readdir(dir,{withFileTypes:true}).catch(e => {
-        if (e.code === "ENOENT") return [];
-        throw e;
-      });
-      const items = [];
-      for (const f of files) {
-        if (!f.isFile() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/i.test(f.name)) continue;
-        const file = path.join(dir,f.name);
-        const stat = await fs.lstat(file);
-        if (stat.isFile() && stat.size < 128000) items.push({file,time:stat.mtimeMs});
-      }
-      if (resume && items.every(item => deferred.has(item.file))) deferred.clear();
-      items.sort((a,b) => a.time-b.time);
-      let invalid = 0;
-      for (const {file} of items) {
-        if (deferred.has(file)) continue;
-        let raw;
-        try { raw = JSON.parse(await fs.readFile(file,"utf8")); __ndw_clip(raw); }
-        catch { invalid++; continue; }
-        if (stopped) return;
-        if (quiet && document.querySelector(".modal-container .modal")) {
-          new Notice("ND 有待处理摘录，请从命令面板打开。"); return;
-        }
-        show(raw,run(async status => {
-          if (status === "later") deferred.add(file);
-          else if (status === "trash") await require("electron").shell.trashItem(file);
-          else if (status === "saved" || status === "skipped") await fs.unlink(file);
-          else return;
-          if (!stopped && !active) await inbox(true,false);
-        }),items.length);
-        return;
-      }
-      if (invalid) warn("有无法读取的摘录，已保留原文件。");
-      else if (!quiet) new Notice("暂无待处理摘录");
-    } finally { loading = false; }
-  }
-  cmd("capture-inbox","待处理摘录",() => inbox());
+  const path = require("path");
+  const bundle = () => path.join(plugin.app.vault.adapter.getBasePath(), plugin.manifest.dir, "capture", "NDClip.app");
   cmd("capture-start","启动 Mac 全局摘录（⌥D）",async () => {
-    const bundle = path.join(plugin.app.vault.adapter.getBasePath(),plugin.manifest.dir,"capture","NDClip.app");
-    const error = await require("electron").shell.openPath(bundle);
+    const error = await require("electron").shell.openPath(bundle());
     if (error) throw Error(error);
   });
-  plugin.registerObsidianProtocolHandler("nd-inbox",run(() => inbox()));
-  plugin.app.workspace.onLayoutReady(() => { if (!stopped) void run(() => inbox(true))(); });
+  // Older Reader builds still link here. Never scan a directory on startup or on request.
+  plugin.registerObsidianProtocolHandler("nd-inbox", () => {
+    if (!stopped) new Notice("请选中文字按 ⌥D，或使用「摘录剪贴板到 ND」。");
+  });
+  // The URL carries only a random ID. One native process takes the clip directly
+  // from NDClip's short-lived local port. No shell, file path or text from the URL.
+  function exchange(id, busy) {
+    const bin = path.join(bundle(), "Contents", "MacOS", "NDClip");
+    return new Promise((resolve, reject) => {
+      require("child_process").execFile(bin, [busy ? "--busy" : "--take", id],
+        {encoding:"utf8", maxBuffer:128 * 1024, timeout:5000, shell:false},
+        (err, text) => err ? reject(Error("本次摘录未接收，请重新摘录。")) : resolve(text));
+    });
+  }
+  plugin.registerObsidianProtocolHandler("nd-live-clip", run(async params => {
+    const id = params?.id;
+    if (stopped || typeof id !== "string" ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) || id.length !== 36) return;
+    if (receiving === id) return;
+    if (active || receiving) {
+      await exchange(id, true).catch(() => {});
+      if (!stopped) new Notice("请先处理当前摘录，再重新摘录。");
+      return;
+    }
+    let raw;
+    receiving = id;
+    try {
+      const json = await exchange(id, false);
+      if (stopped) return;
+      try { raw = JSON.parse(json); }
+      catch { throw Error("没有收到有效的摘录，请重试。"); }
+    } finally {
+      receiving = null;
+    }
+    show(raw);
+  }));
 }
 
 class __NdwSmearModal extends __ndw_obsidian.Modal {
@@ -30308,3 +30284,5 @@ window.__NdwTermIndex = class NdTermIndex {
   async count(){await this.open();const tx=this.db.transaction(TERMS,"readonly"), done=txDone(tx);const n=await req(tx.objectStore(TERMS).count());await done;return n;}
 };
 })();
+
+;/* vitreus-render-registry */(function(){try{var O=require("obsidian"),P=O&&O.Plugin&&O.Plugin.prototype;if(!P||P.__vtRenderReg)return;var reg=window.__vtRenderReg=window.__vtRenderReg||{blocks:{},post:{},exts:{}};var cb=P.registerMarkdownCodeBlockProcessor,pp=P.registerMarkdownPostProcessor,rx=P.registerExtensions;P.registerExtensions=function(exts,type){var id=this.manifest&&this.manifest.id;if(id&&Array.isArray(exts)){exts.forEach(function(x){var l=reg.exts[x]=reg.exts[x]||[];if(l.indexOf(id)<0)l.push(id);});}return rx.apply(this,arguments);};var VR=window.app&&window.app.viewRegistry;if(VR&&!VR.__vtHooked&&typeof VR.registerExtensions==="function"){var vx=VR.registerExtensions;Object.defineProperty(VR,"__vtHooked",{value:true});VR.registerExtensions=function(exts){try{var st=String(new Error().stack||"").split("\n").slice(2).join("\n");var m=/plugin:([A-Za-z0-9._-]+):/.exec(st);if(m&&Array.isArray(exts)){exts.forEach(function(x){var l=reg.exts[x]=reg.exts[x]||[];if(l.indexOf(m[1])<0)l.push(m[1]);});}}catch(e){}return vx.apply(this,arguments);};}Object.defineProperty(P,"__vtRenderReg",{value:true});P.registerMarkdownCodeBlockProcessor=function(lang,handler,order){var id=this.manifest&&this.manifest.id;if(!id||typeof handler!=="function")return cb.apply(this,arguments);var l=reg.blocks[lang]=reg.blocks[lang]||[];if(l.indexOf(id)<0)l.push(id);var h=function(){var L=window.__vtLearn;if(L)L.add(id);return handler.apply(this,arguments);};return cb.call(this,lang,h,order);};P.registerMarkdownPostProcessor=function(fn,order){var id=this.manifest&&this.manifest.id;if(!id||typeof fn!=="function")return pp.apply(this,arguments);reg.post[id]=(reg.post[id]||0)+1;var w=function(el){var L=window.__vtLearn;if(!L||!el)return fn.apply(this,arguments);var before=el.innerHTML,chk=function(){if(el.innerHTML!==before)L.add(id);};var r=fn.apply(this,arguments);chk();return r;};for(var k in fn){w[k]=fn[k];}return pp.call(this,w,order);};}catch(e){console.log("[vt] render-registry "+e);}})();
